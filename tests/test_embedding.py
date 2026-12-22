@@ -144,9 +144,16 @@ ENV = {"EMBEDDING_URL": "http://host:7999/v1", "EMBEDDING_MODEL": "bge-small-en-
 
 
 def test_config_reads_the_endpoint_and_model_from_the_environment():
-    config = embedding_config_from_env({**ENV, "EMBEDDING_API_KEY": "secret-key"})
-    assert (config.url, config.model, config.api_key) == ("http://host:7999/v1", "bge-small-en-v1.5-8bit", "secret-key")
+    config = embedding_config_from_env({**ENV, "EMBEDDING_API_KEY": "secret-key", "EMBEDDING_DIM": "1536"})
+    assert (config.url, config.model, config.api_key, config.dim) == ("http://host:7999/v1", "bge-small-en-v1.5-8bit", "secret-key", 1536)
     assert "secret-key" not in repr(config)
+
+
+def test_custom_embedding_dimension_accepted_when_configured():
+    config = EmbeddingConfig(url="http://host:7999/v1", model="text-embedding-3-small", dim=1536)
+    pipeline = EmbeddingPipeline(config=config, encoder=FakeEncoder(dim=1536))
+    vec = pipeline.embed("test query")
+    assert len(vec) == 1536
 
 
 def test_config_api_key_is_optional():

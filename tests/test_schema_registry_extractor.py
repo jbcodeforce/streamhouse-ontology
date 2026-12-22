@@ -116,11 +116,36 @@ def test_json_schema_without_title_is_named_after_the_topic(mocker):
     assert entities[0].name == "orders"
 
 
-def test_protobuf_is_skipped_with_a_warning(mocker, caplog):
-    body = {"schemaType": "PROTOBUF", "schema": 'syntax = "proto3"; message Order { int64 id = 1; }'}
+def test_protobuf_subject_is_extracted(mocker):
+    proto = """
+    syntax = "proto3";
+    package com.example;
+    // Customer Order
+    message Order {
+      int64 order_id = 1;
+      string customer_id = 2;
+      double amount = 3;
+      Address shipping_address = 4;
+    }
+    message Address {
+      string city = 1;
+    }
+    """
+    body = {"subject": "orders-value", "schemaType": "PROTOBUF", "schema": proto}
+    entities, relationships = extract(mocker, body)
+    order = next(e for e in entities if e.name == "Order")
+    assert order.id == "schema_registry:orders-value"
+    assert order.description == "Customer Order"
+    assert [e.name for e in entities[:4]] == ["Order", "order_id", "customer_id", "amount"]
+    ref = edge(relationships, "schema_registry:orders-value.shipping_address", "schema_registry:orders-value#shipping_address")
+    assert ref.type == "references"
+
+
+def test_unsupported_schema_type_is_skipped_with_a_warning(mocker, caplog):
+    body = {"schemaType": "XML", "schema": "<schema/>"}
     with caplog.at_level(logging.WARNING):
         assert extract(mocker, body) == ([], [])
-    assert "PROTOBUF" in caplog.text and "orders-value" in caplog.text
+    assert "XML" in caplog.text and "orders-value" in caplog.text
 
 
 def test_schema_that_is_not_a_record_is_skipped_with_a_warning(mocker, caplog):

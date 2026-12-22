@@ -37,7 +37,7 @@ Inside the ontology and DB, FlinkMetadata is keyed by entity id. The Flink SQL e
 - Known limits: two-branch Jinja (`{% if %}...{% else %}` with two selects) does not parse -> lineage skipped with a warning (tenant_route_dml in the order_pipeline project); a repeated join of the same pair keeps only the first one's keys.
 - Smoke test on flink-ptf-multitenant-debezium-spanout/sql/order_pipeline: 11 entities, mt_orders_denormalized -> 2 source tables resolved. (`streamhouse_c360_demo` is not in this repo.)
 
-### Flink sqlglot dialect (vendored)
+### Flink sqlglot dialect
 
 `src/streamhouse_ontology/sqlglot_flink/` is a vendored copy of the author's dialect from jbcodeforce/migration-to-flink-skills (flink-skill-common/harness, commit cc5a359ec617); it is not installable from there (not on PyPI, heavy deps, Python >= 3.12). It adds WATERMARK FOR, METADATA columns and `TABLE(...)` window TVFs to the Spark dialect; plain `spark` could not parse Flink DDL with a watermark or a window TVF. `sql_lineage` now defaults to `flink`, collects the input tables of table functions (previously returned an empty name), and flags temporal joins (`JoinInfo.temporal`). sqlglot lower bound raised to 30 (the dialect imports `sqlglot.parsers.spark`). Later: extract it into a standalone package both repos depend on.
 

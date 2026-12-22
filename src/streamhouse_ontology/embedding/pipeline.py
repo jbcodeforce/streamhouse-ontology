@@ -15,7 +15,8 @@ from openai import OpenAI
 from streamhouse_ontology.ontology.models import Entity
 from streamhouse_ontology.storage.queries import StorageLayer
 
-EMBEDDING_DIM = 384  # the served model must produce this many dimensions: vector(384) in schema.sql (bge-small-en-v1.5)
+DEFAULT_EMBEDDING_DIM = 384  # default for bge-small-en-v1.5; override via EMBEDDING_DIM env var or config
+EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM)))
 BATCH_SIZE = 64
 
 Encoder = Callable[[list[str]], Sequence[Sequence[float]]]
@@ -35,19 +36,21 @@ class EmbeddingConfig:
     model: str
     api_key: str = field(default="not-needed", repr=False)
     timeout: float = 120
+    dim: int = DEFAULT_EMBEDDING_DIM
 
 
 def embedding_config_from_env(environ: Mapping[str, str] | None = None, url: str | None = None,
-                              model: str | None = None) -> EmbeddingConfig:
-    """Embedding settings from EMBEDDING_URL / EMBEDDING_MODEL / EMBEDDING_API_KEY; arguments override."""
+                              model: str | None = None, dim: int | None = None) -> EmbeddingConfig:
+    """Embedding settings from EMBEDDING_URL / EMBEDDING_MODEL / EMBEDDING_API_KEY / EMBEDDING_DIM; arguments override."""
     environ = os.environ if environ is None else environ
     url, model = url or environ.get("EMBEDDING_URL"), model or environ.get("EMBEDDING_MODEL")
+    dim = dim or int(environ.get("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM)))
     if not url:
         raise EmbeddingConfigError("no embedding endpoint; set EMBEDDING_URL (an OpenAI-compatible base URL such as "
-                                   "http://localhost:7999/v1) and EMBEDDING_MODEL (a 384-dimension model)")
+                                   f"http://localhost:7999/v1) and EMBEDDING_MODEL (a {dim}-dimension model)")
     if not model:
-        raise EmbeddingConfigError("no embedding model; set EMBEDDING_MODEL (a 384-dimension model served at EMBEDDING_URL)")
-    return EmbeddingConfig(url=url, model=model, api_key=environ.get("EMBEDDING_API_KEY") or "not-needed")
+        raise EmbeddingConfigError(f"no embedding model; set EMBEDDING_MODEL (a {dim}-dimension model served at EMBEDDING_URL)")
+    return EmbeddingConfig(url=url, model=model, api_key=environ.get("EMBEDDING_API_KEY") or "not-needed", dim=dim)
 
 
 class OpenAIEncoder:
@@ -98,6 +101,8 @@ class EmbeddingPipeline:
         if encoder is None:
             config = config or embedding_config_from_env()
             encoder = OpenAIEncoder(config)
+        self.config = config
+        self.dim = config.dim if config else int(os.environ.get("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM)))
         self.model_name = config.model if config else "custom encoder"
         self._encoder = encoder
 
@@ -122,7 +127,7 @@ class EmbeddingPipeline:
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
         vectors = [[float(x) for x in v] for v in self._encoder(texts)]
-        if len(vectors) != len(texts) or any(len(v) != EMBEDDING_DIM for v in vectors):
-            raise ValueError(f"model {self.model_name} must produce {EMBEDDING_DIM}-dimensional vectors "
+        if len(vectors) != len(texts) or any(len(v) != self.dim for v in vectors):
+            raise ValueError(f"model {self.model_name} must produce {self.dim}-dimensional vectors "
                              f"(the embedding column size)")
         return vectors

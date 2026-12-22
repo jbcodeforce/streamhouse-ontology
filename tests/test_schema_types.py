@@ -1,6 +1,6 @@
 import pytest
 
-from streamhouse_ontology.extractors.schema_types import parse_avro, parse_json_schema
+from streamhouse_ontology.extractors.schema_types import parse_avro, parse_json_schema, parse_protobuf
 
 
 def avro(fields, **record):
@@ -207,3 +207,103 @@ def test_json_schema_recursive_ref_does_not_loop():
 @pytest.mark.parametrize("schema", [{"type": "string"}, {"type": "array"}, [], None, "x"])
 def test_json_schema_that_is_not_an_object_gives_none(schema):
     assert parse_json_schema(schema, "x") is None
+
+
+# --- Protobuf -----------------------------------------------------------------------------
+
+PROTO_ORDER = """
+syntax = "proto3";
+
+package com.example.orders;
+
+// An order placed by a customer
+message Order {
+  // Unique order id
+  int64 order_id = 1;
+  string customer_id = 2; // Customer identifier
+  double amount = 3;
+  bool is_active = 4;
+  bytes payload = 5;
+  OrderStatus status = 6;
+  Address shipping_address = 7;
+  repeated string tags = 8;
+  repeated Item items = 9;
+  map<string, string> metadata = 10;
+  google.protobuf.Timestamp created_at = 11;
+  oneof payment {
+    string credit_card = 12;
+    string paypal_id = 13;
+  }
+}
+
+enum OrderStatus {
+  PENDING = 0;
+  COMPLETED = 1;
+  CANCELLED = 2;
+}
+
+message Address {
+  string street = 1;
+  string city = 2;
+  int32 zip = 3;
+}
+
+message Item {
+  string sku = 1;
+  int32 quantity = 2;
+}
+"""
+
+
+def test_protobuf_message_name_doc_and_fields():
+    rec = parse_protobuf(PROTO_ORDER, "orders")
+    assert rec is not None
+    assert (rec.name, rec.namespace, rec.description) == ("Order", "com.example.orders", "An order placed by a customer")
+    f = field_map(rec)
+    assert f["order_id"].description == "Unique order id"
+    assert f["customer_id"].description == "Customer identifier"
+    assert (f["order_id"].data_type, f["order_id"].flink_type) == ("int64", "BIGINT")
+    assert (f["amount"].data_type, f["amount"].flink_type) == ("double", "DOUBLE")
+    assert (f["is_active"].data_type, f["is_active"].flink_type) == ("bool", "BOOLEAN")
+    assert (f["payload"].data_type, f["payload"].flink_type) == ("bytes", "BYTES")
+
+
+def test_protobuf_enums_well_known_and_nested_messages():
+    rec = parse_protobuf(PROTO_ORDER, "orders")
+    f = field_map(rec)
+    assert (f["status"].data_type, f["status"].flink_type) == ("enum:OrderStatus", "STRING")
+    assert (f["created_at"].flink_type, f["created_at"].logical_type) == ("TIMESTAMP_LTZ(3)", "timestamp")
+    assert f["shipping_address"].flink_type == "ROW<street STRING, city STRING, zip INT>"
+    assert f["shipping_address"].nested.name == "Address"
+
+
+def test_protobuf_repeated_and_maps():
+    rec = parse_protobuf(PROTO_ORDER, "orders")
+    f = field_map(rec)
+    assert (f["tags"].data_type, f["tags"].flink_type, f["tags"].container) == ("array<string>", "ARRAY<STRING>", "array")
+    assert (f["items"].data_type, f["items"].flink_type, f["items"].container) == (
+        "array<record:Item>", "ARRAY<ROW<sku STRING, quantity INT>>", "array")
+    assert (f["metadata"].data_type, f["metadata"].flink_type, f["metadata"].container) == (
+        "map<string, string>", "MAP<STRING, STRING>", "map")
+
+
+def test_protobuf_oneof_fields_are_parsed():
+    rec = parse_protobuf(PROTO_ORDER, "orders")
+    f = field_map(rec)
+    assert "credit_card" in f and f["credit_card"].flink_type == "STRING"
+    assert "paypal_id" in f and f["paypal_id"].flink_type == "STRING"
+
+
+def test_protobuf_picks_matching_root_message_by_default_name():
+    proto = """
+    syntax = "proto3";
+    message User { int64 id = 1; }
+    message Transaction { int64 tx_id = 1; }
+    """
+    rec = parse_protobuf(proto, "transaction-value")
+    assert rec is not None and rec.name == "Transaction"
+
+
+def test_protobuf_empty_or_non_message_returns_none():
+    assert parse_protobuf("syntax = 'proto3';\npackage foo;", "x") is None
+    assert parse_protobuf("", "x") is None

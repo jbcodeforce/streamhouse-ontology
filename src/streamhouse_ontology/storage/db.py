@@ -1,4 +1,5 @@
 """PostgreSQL connection and migration helpers."""
+import os
 from pathlib import Path
 
 import psycopg
@@ -18,9 +19,15 @@ def connect_url(url: str) -> psycopg.Connection:
     return psycopg.connect(url, autocommit=True)
 
 
-def migrate(conn: psycopg.Connection, schema_sql_path: Path | str = SCHEMA_PATH) -> None:
+def migrate(conn: psycopg.Connection, schema_sql_path: Path | str = SCHEMA_PATH,
+            embedding_dim: int | None = None) -> None:
     """Apply the schema; every statement is IF NOT EXISTS so reruns are no-ops."""
-    conn.execute(Path(schema_sql_path).read_text())
+    if embedding_dim is None:
+        embedding_dim = int(os.environ.get("EMBEDDING_DIM", "384"))
+    sql = Path(schema_sql_path).read_text()
+    if embedding_dim != 384:
+        sql = sql.replace("vector(384)", f"vector({embedding_dim})")
+    conn.execute(sql)
 
 
 def _fetch_one(conn: psycopg.Connection, query: str, params=None):

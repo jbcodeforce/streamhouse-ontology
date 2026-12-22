@@ -256,3 +256,292 @@ class _Json:
             t.nullable = nullable
             return t
         return _Type("oneOf", None, nullable=nullable)
+
+
+# --- Protobuf -----------------------------------------------------------------------------
+
+import re
+
+_PROTO_PRIMITIVES = {
+    "string": "STRING", "bool": "BOOLEAN", "bytes": "BYTES",
+    "double": "DOUBLE", "float": "FLOAT",
+    "int32": "INT", "sint32": "INT", "sfixed32": "INT",
+    "int64": "BIGINT", "sint64": "BIGINT", "sfixed64": "BIGINT",
+    "uint32": "BIGINT", "fixed32": "BIGINT",
+    "uint64": "BIGINT", "fixed64": "BIGINT",
+}
+
+_PROTO_WELL_KNOWN = {
+    "google.protobuf.Timestamp": ("TIMESTAMP_LTZ(3)", "timestamp"),
+    "Timestamp": ("TIMESTAMP_LTZ(3)", "timestamp"),
+    "google.protobuf.Duration": ("STRING", "duration"),
+    "Duration": ("STRING", "duration"),
+    "google.protobuf.StringValue": ("STRING", None),
+    "StringValue": ("STRING", None),
+    "google.protobuf.Int32Value": ("INT", None),
+    "Int32Value": ("INT", None),
+    "google.protobuf.Int64Value": ("BIGINT", None),
+    "Int64Value": ("BIGINT", None),
+    "google.protobuf.FloatValue": ("FLOAT", None),
+    "FloatValue": ("FLOAT", None),
+    "google.protobuf.DoubleValue": ("DOUBLE", None),
+    "DoubleValue": ("DOUBLE", None),
+    "google.protobuf.BoolValue": ("BOOLEAN", None),
+    "BoolValue": ("BOOLEAN", None),
+    "google.protobuf.BytesValue": ("BYTES", None),
+    "BytesValue": ("BYTES", None),
+}
+
+
+def parse_protobuf(proto_text: str, default_name: str = "") -> SchemaRecord | None:
+    """The root record of a Protobuf schema (.proto text), or None if no message is found."""
+    if not isinstance(proto_text, str) or not proto_text.strip():
+        return None
+    return _Protobuf(proto_text).root_record(default_name)
+
+
+class _Protobuf:
+    def __init__(self, text: str) -> None:
+        self.raw = text
+        self.namespace: str | None = None
+        self.messages: dict[str, dict] = {}
+        self.enums: dict[str, dict] = {}
+        self.expanding: list[str] = []
+        self._parse()
+
+    def _parse(self) -> None:
+        if m := re.search(r"^\s*package\s+([a-zA-Z0-9_.]+)\s*;", self.raw, re.MULTILINE):
+            self.namespace = m.group(1)
+        self._extract_blocks(self.raw, prefix="")
+
+    def _extract_blocks(self, text: str, prefix: str) -> None:
+        i = 0
+        n = len(text)
+        current_comment: list[str] = []
+
+        while i < n:
+            if text[i].isspace():
+                i += 1
+                continue
+
+            if text[i:i + 2] == "//":
+                end = text.find("\n", i)
+                end = n if end == -1 else end
+                comment_line = text[i + 2:end].strip()
+                if comment_line:
+                    current_comment.append(comment_line)
+                i = end
+                continue
+
+            if text[i:i + 2] == "/*":
+                end = text.find("*/", i)
+                end = n if end == -1 else end + 2
+                comment_body = text[i + 2:end - 2].strip()
+                lines = [re.sub(r"^\s*\*+\s?", "", line).strip() for line in comment_body.splitlines()]
+                current_comment.extend(line for line in lines if line)
+                i = end
+                continue
+
+            rest = text[i:]
+            msg_match = re.match(r"^message\s+([A-Za-z0-9_]+)\s*\{", rest)
+            enum_match = re.match(r"^enum\s+([A-Za-z0-9_]+)\s*\{", rest)
+
+            if msg_match:
+                name = msg_match.group(1)
+                full_name = f"{prefix}.{name}" if prefix else name
+                doc = " ".join(current_comment)
+                current_comment = []
+                brace_start = i + msg_match.end() - 1
+                body_start = brace_start + 1
+                depth = 1
+                j = body_start
+                while j < n and depth > 0:
+                    if text[j] == "{" and text[j - 1:j + 1] not in ("'{", '"{'):
+                        depth += 1
+                    elif text[j] == "}" and text[j - 1:j + 1] not in ("'}", '"}'):
+                        depth -= 1
+                    j += 1
+                body = text[body_start:j - 1]
+                self.messages[full_name] = {"name": name, "full_name": full_name, "doc": doc, "body": body}
+                self.messages.setdefault(name, self.messages[full_name])
+                self._extract_blocks(body, prefix=full_name)
+                i = j
+                continue
+
+            if enum_match:
+                name = enum_match.group(1)
+                full_name = f"{prefix}.{name}" if prefix else name
+                doc = " ".join(current_comment)
+                current_comment = []
+                brace_start = i + enum_match.end() - 1
+                depth = 1
+                j = brace_start + 1
+                while j < n and depth > 0:
+                    if text[j] == "{":
+                        depth += 1
+                    elif text[j] == "}":
+                        depth -= 1
+                    j += 1
+                self.enums[full_name] = {"name": name, "full_name": full_name, "doc": doc}
+                self.enums.setdefault(name, self.enums[full_name])
+                i = j
+                continue
+
+            current_comment = []
+            semicolon = text.find(";", i)
+            i = semicolon + 1 if semicolon != -1 else i + 1
+
+    def root_record(self, default_name: str = "") -> SchemaRecord | None:
+        if not self.messages:
+            return None
+
+        candidates = list(self.messages.values())
+        top_level = [m for m in candidates if "." not in m["full_name"]]
+        top_level = top_level or candidates
+
+        chosen = top_level[0]
+        if default_name:
+            target = default_name.lower().removesuffix("-value").removesuffix("-key").replace("-", "").replace("_", "")
+            for m in top_level:
+                cand = m["name"].lower().replace("-", "").replace("_", "")
+                if cand == target:
+                    chosen = m
+                    break
+        return self.record(chosen)
+
+    def record(self, msg_info: dict) -> SchemaRecord:
+        name = msg_info["name"]
+        full_name = msg_info["full_name"]
+        self.expanding.append(full_name)
+        fields = self._parse_fields(msg_info["body"])
+        self.expanding.pop()
+        return SchemaRecord(name, msg_info.get("doc", ""), self.namespace, fields)
+
+    def _parse_fields(self, body: str) -> list[SchemaField]:
+        fields: list[SchemaField] = []
+        clean_body = self._strip_nested_blocks(body)
+
+        current_comment: list[str] = []
+        for line in clean_body.splitlines():
+            line_str = line.strip()
+            if not line_str:
+                continue
+            if line_str.startswith("//"):
+                c = line_str.removeprefix("//").strip()
+                if c:
+                    current_comment.append(c)
+                continue
+            if line_str.startswith("/*") and line_str.endswith("*/"):
+                c = line_str[2:-2].strip()
+                if c:
+                    current_comment.append(c)
+                continue
+
+            inline_doc = ""
+            if "//" in line_str:
+                line_code, inline_comment = line_str.split("//", 1)
+                inline_doc = inline_comment.strip()
+                line_str = line_code.strip()
+
+            doc = inline_doc or " ".join(current_comment)
+            current_comment = []
+
+            if line_str.startswith(("reserved", "option", "syntax", "package", "import")):
+                continue
+
+            m_map = re.match(
+                r"^map\s*<\s*([A-Za-z0-9_.]+)\s*,\s*([A-Za-z0-9_.]+)\s*>\s+([A-Za-z0-9_]+)\s*=\s*\d+", line_str
+            )
+            if m_map:
+                key_t, val_t, fname = m_map.group(1), m_map.group(2), m_map.group(3)
+                inner = self._type(val_t)
+                wrapped = _wrap("map", inner)
+                fields.append(SchemaField(fname, f"map<{key_t}, {val_t}>", wrapped.flink_type, True, doc,
+                                          wrapped.logical_type, wrapped.nested, "map"))
+                continue
+
+            m_field = re.match(
+                r"^(?:(repeated|optional|required)\s+)?([A-Za-z0-9_.]+)\s+([A-Za-z0-9_]+)\s*=\s*\d+", line_str
+            )
+            if m_field:
+                modifier, type_name, fname = m_field.group(1), m_field.group(2), m_field.group(3)
+                t = self._type(type_name)
+                nullable = modifier == "optional" or t.nullable or modifier != "required"
+                if modifier == "repeated":
+                    wrapped = _wrap("array", t)
+                    fields.append(SchemaField(fname, wrapped.data_type, wrapped.flink_type, True, doc,
+                                              wrapped.logical_type, wrapped.nested, "array"))
+                else:
+                    fields.append(SchemaField(fname, t.data_type, t.flink_type, nullable, doc,
+                                              t.logical_type, t.nested, t.container))
+                continue
+
+        return fields
+
+    def _strip_nested_blocks(self, body: str) -> str:
+        out = []
+        i = 0
+        n = len(body)
+        while i < n:
+            rest = body[i:]
+            m = re.match(r"^\s*(?:message|enum)\s+[A-Za-z0-9_]+\s*\{", rest)
+            if m:
+                brace_start = i + m.end() - 1
+                depth = 1
+                j = brace_start + 1
+                while j < n and depth > 0:
+                    if body[j] == "{":
+                        depth += 1
+                    elif body[j] == "}":
+                        depth -= 1
+                    j += 1
+                i = j
+                continue
+
+            m_oneof = re.match(r"^\s*oneof\s+[A-Za-z0-9_]+\s*\{", rest)
+            if m_oneof:
+                brace_start = i + m_oneof.end() - 1
+                depth = 1
+                j = brace_start + 1
+                while j < n and depth > 0:
+                    if body[j] == "{":
+                        depth += 1
+                    elif body[j] == "}":
+                        depth -= 1
+                    j += 1
+                oneof_body = body[brace_start + 1:j - 1]
+                out.append(oneof_body)
+                i = j
+                continue
+
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+
+    def _type(self, type_name: str) -> _Type:
+        clean_name = type_name.lstrip(".")
+        simple_name = clean_name.rsplit(".", 1)[-1]
+
+        if clean_name in _PROTO_PRIMITIVES:
+            return _Type(clean_name, _PROTO_PRIMITIVES[clean_name])
+        if simple_name in _PROTO_PRIMITIVES:
+            return _Type(simple_name, _PROTO_PRIMITIVES[simple_name])
+
+        if clean_name in _PROTO_WELL_KNOWN:
+            flink_t, logical = _PROTO_WELL_KNOWN[clean_name]
+            return _Type(clean_name, flink_t, logical_type=logical)
+        if simple_name in _PROTO_WELL_KNOWN:
+            flink_t, logical = _PROTO_WELL_KNOWN[simple_name]
+            return _Type(simple_name, flink_t, logical_type=logical)
+
+        if clean_name in self.enums or simple_name in self.enums:
+            return _Type(f"enum:{simple_name}", "STRING")
+
+        msg = self.messages.get(clean_name) or self.messages.get(simple_name)
+        if msg is not None:
+            if msg["full_name"] in self.expanding:
+                return _Type(f"record:{simple_name}")
+            rec = self.record(msg)
+            return _Type(f"record:{rec.name}", _row(rec), nested=rec, nullable=True)
+
+        return _Type(clean_name)

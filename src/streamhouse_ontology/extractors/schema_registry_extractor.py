@@ -11,7 +11,12 @@ from urllib.parse import quote
 
 import requests
 
-from streamhouse_ontology.extractors.schema_types import SchemaRecord, parse_avro, parse_json_schema
+from streamhouse_ontology.extractors.schema_types import (
+    SchemaRecord,
+    parse_avro,
+    parse_json_schema,
+    parse_protobuf,
+)
 from streamhouse_ontology.ontology.models import Entity, Relationship
 
 log = logging.getLogger(__name__)
@@ -41,21 +46,29 @@ class SchemaRegistryExtractor:
     def extract(self, subject: str) -> tuple[list[Entity], list[Relationship]]:
         """Entities and relationships for the latest schema version of one subject.
 
-        Raises SchemaRegistryError if the registry fails; unsupported schema kinds (Protobuf, non-record
+        Raises SchemaRegistryError if the registry fails; unsupported schema kinds (non-record
         schemas) are skipped with a warning and give empty results.
         """
         body = self._fetch(subject)
         schema_type = body.get("schemaType", "AVRO").upper()
-        if schema_type not in ("AVRO", "JSON"):
+        if schema_type not in ("AVRO", "JSON", "PROTOBUF"):
             log.warning("subject %s: %s schemas are not supported yet; skipping", subject, schema_type)
             return [], []
-        try:
-            schema = json.loads(body["schema"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise SchemaRegistryError(f"subject '{subject}' has no parseable schema in the registry response") from exc
+
+        raw_schema = body.get("schema")
+        if not isinstance(raw_schema, str):
+            raise SchemaRegistryError(f"subject '{subject}' has no parseable schema in the registry response")
 
         default_name = subject_topic(subject)
-        record = parse_avro(schema, default_name) if schema_type == "AVRO" else parse_json_schema(schema, default_name)
+        if schema_type == "PROTOBUF":
+            record = parse_protobuf(raw_schema, default_name)
+        else:
+            try:
+                schema = json.loads(raw_schema)
+            except (TypeError, ValueError) as exc:
+                raise SchemaRegistryError(f"subject '{subject}' has no parseable schema in the registry response") from exc
+            record = parse_avro(schema, default_name) if schema_type == "AVRO" else parse_json_schema(schema, default_name)
+
         if record is None:
             log.warning("subject %s: the %s schema is not a record/object; skipping", subject, schema_type)
             return [], []

@@ -23,7 +23,9 @@ class FlinkParser(SparkParser):
         index = self._index
         if self._match(TokenType.TABLE):
             if not self._match(TokenType.L_PAREN, advance=False):
-                return self._parse_table_parts()
+                table = self._try_parse(self._parse_table_parts)
+                if table and not self._match(TokenType.L_PAREN, advance=False):
+                    return table
             self._retreat(index)
         return super()._parse_primary()
 
@@ -41,8 +43,10 @@ class FlinkParser(SparkParser):
             virtual = False
             if self._match_text_seq("FROM"):
                 from_key = self._parse_string()
-            elif self._match_text_seq("VIRTUAL"):
+            if self._match_text_seq("VIRTUAL"):
                 virtual = True
+            elif from_key is None and self._match_text_seq("FROM"):
+                from_key = self._parse_string()
             kind = MetadataColumnConstraint(from_key=from_key, virtual=virtual)
             return self.expression(exp.ColumnConstraint(kind=kind))
         return super()._parse_column_constraint()

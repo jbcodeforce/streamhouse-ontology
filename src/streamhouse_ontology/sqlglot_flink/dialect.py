@@ -16,7 +16,15 @@ _SparkTokenizer = Spark.tokenizer_class
 class FlinkTokenizer(_SparkTokenizer):
     # Flink spells struct types ROW<...>; ROW(...) constructors still parse as struct calls.
     # Spark has no MATCH_RECOGNIZE keyword, so Flink CEP queries read it as a table alias and fail to parse.
-    KEYWORDS = {**_SparkTokenizer.KEYWORDS, "ROW": TokenType.STRUCT, "MATCH_RECOGNIZE": TokenType.MATCH_RECOGNIZE}
+    # SESSION is a window TVF in Flink, not a session parameter.
+    # BYTES is the standard Flink binary data type (VARBINARY).
+    KEYWORDS = {
+        **_SparkTokenizer.KEYWORDS,
+        "ROW": TokenType.STRUCT,
+        "MATCH_RECOGNIZE": TokenType.MATCH_RECOGNIZE,
+        "SESSION": TokenType.VAR,
+        "BYTES": TokenType.VARBINARY,
+    }
 
 
 class Flink(Spark):
