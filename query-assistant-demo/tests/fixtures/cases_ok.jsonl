@@ -1,0 +1,4 @@
+# comment lines and blank lines are ignored
+
+{"id": "avg_tx_per_month", "question": "What is the average number of transactions per month for customer {customer_id}?", "tags": ["hero"], "params": {"customer_id": "C1"}, "reference_sql": "SELECT AVG(n) FROM t WHERE customer_id = '{customer_id}'", "expect_tables": ["src_transactions"], "compare": "scalar"}
+{"id": "customer_count", "question": "How many customers are there?", "tags": [], "params": {}, "reference_sql": "SELECT COUNT(*) FROM dim_customers", "expect_tables": ["dim_customers"], "compare": "rows", "tolerance": 0}

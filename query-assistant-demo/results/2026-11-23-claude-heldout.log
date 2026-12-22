@@ -1,0 +1,28 @@
+total_spent_by_segment / none / run 1: fails at ontology
+total_spent_by_segment / ddl / run 1: fails at matches
+total_spent_by_segment / ontology / run 1: matches
+transactions_per_card_brand / none / run 1: fails at ontology
+transactions_per_card_brand / ddl / run 1: matches
+transactions_per_card_brand / ontology / run 1: matches
+avg_credit_score_online_buyers / none / run 1: fails at ontology
+avg_credit_score_online_buyers / ddl / run 1: matches
+avg_credit_score_online_buyers / ontology / run 1: infra error
+largest_transaction / none / run 1: infra error
+largest_transaction / ddl / run 1: matches
+largest_transaction / ontology / run 1: matches
+credit_transaction_count / none / run 1: fails at ontology
+credit_transaction_count / ddl / run 1: fails at ontology
+credit_transaction_count / ontology / run 1: matches
+total_account_balance / none / run 1: fails at ontology
+total_account_balance / ddl / run 1: fails at matches
+total_account_balance / ontology / run 1: matches
+customers_per_income_band / none / run 1: infra error
+customers_per_income_band / ddl / run 1: matches
+customers_per_income_band / ontology / run 1: matches
+distinct_merchants / none / run 1: fails at ontology
+distinct_merchants / ddl / run 1: matches
+distinct_merchants / ontology / run 1: matches
+highest_yearly_income / none / run 1: fails at ontology
+highest_yearly_income / ddl / run 1: matches
+highest_yearly_income / ontology / run 1: matches
+report written to results/2026-11-23-claude-heldout.md

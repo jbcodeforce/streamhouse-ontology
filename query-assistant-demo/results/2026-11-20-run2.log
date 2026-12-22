@@ -1,0 +1,108 @@
+avg_tx_per_month / none / run 1: fails at ontology
+avg_tx_per_month / none / run 2: fails at ontology
+avg_tx_per_month / none / run 3: fails at ontology
+avg_tx_per_month / ddl / run 1: fails at executes
+avg_tx_per_month / ddl / run 2: fails at matches
+avg_tx_per_month / ddl / run 3: fails at executes
+avg_tx_per_month / ontology / run 1: matches
+avg_tx_per_month / ontology / run 2: matches
+avg_tx_per_month / ontology / run 3: matches
+tx_count_total / none / run 1: fails at ontology
+tx_count_total / none / run 2: fails at ontology
+tx_count_total / none / run 3: fails at ontology
+tx_count_total / ddl / run 1: matches
+tx_count_total / ddl / run 2: matches
+tx_count_total / ddl / run 3: matches
+tx_count_total / ontology / run 1: matches
+tx_count_total / ontology / run 2: matches
+tx_count_total / ontology / run 3: matches
+customer_count / none / run 1: fails at ontology
+customer_count / none / run 2: fails at ontology
+customer_count / none / run 3: matches
+customer_count / ddl / run 1: fails at ontology
+customer_count / ddl / run 2: matches
+customer_count / ddl / run 3: matches
+customer_count / ontology / run 1: matches
+customer_count / ontology / run 2: matches
+customer_count / ontology / run 3: matches
+tx_count_customer / none / run 1: fails at ontology
+tx_count_customer / none / run 2: fails at ontology
+tx_count_customer / none / run 3: fails at ontology
+tx_count_customer / ddl / run 1: fails at ontology
+tx_count_customer / ddl / run 2: matches
+tx_count_customer / ddl / run 3: matches
+tx_count_customer / ontology / run 1: matches
+tx_count_customer / ontology / run 2: matches
+tx_count_customer / ontology / run 3: matches
+total_spent_customer / none / run 1: fails at ontology
+total_spent_customer / none / run 2: fails at ontology
+total_spent_customer / none / run 3: fails at ontology
+total_spent_customer / ddl / run 1: fails at ontology
+total_spent_customer / ddl / run 2: fails at ontology
+total_spent_customer / ddl / run 3: matches
+total_spent_customer / ontology / run 1: matches
+total_spent_customer / ontology / run 2: matches
+total_spent_customer / ontology / run 3: matches
+avg_amount_customer / none / run 1: fails at ontology
+avg_amount_customer / none / run 2: fails at ontology
+avg_amount_customer / none / run 3: fails at ontology
+avg_amount_customer / ddl / run 1: matches
+avg_amount_customer / ddl / run 2: matches
+avg_amount_customer / ddl / run 3: matches
+avg_amount_customer / ontology / run 1: matches
+avg_amount_customer / ontology / run 2: matches
+avg_amount_customer / ontology / run 3: matches
+tx_per_channel / none / run 1: matches
+tx_per_channel / none / run 2: matches
+tx_per_channel / none / run 3: fails at ontology
+tx_per_channel / ddl / run 1: matches
+tx_per_channel / ddl / run 2: matches
+tx_per_channel / ddl / run 3: matches
+tx_per_channel / ontology / run 1: matches
+tx_per_channel / ontology / run 2: matches
+tx_per_channel / ontology / run 3: matches
+top_merchant_category / none / run 1: fails at ontology
+top_merchant_category / none / run 2: fails at ontology
+top_merchant_category / none / run 3: matches
+top_merchant_category / ddl / run 1: fails at ontology
+top_merchant_category / ddl / run 2: fails at ontology
+top_merchant_category / ddl / run 3: fails at ontology
+top_merchant_category / ontology / run 1: fails at matches
+top_merchant_category / ontology / run 2: matches
+top_merchant_category / ontology / run 3: matches
+tx_count_nov_2026_customer / none / run 1: fails at ontology
+tx_count_nov_2026_customer / none / run 2: fails at ontology
+tx_count_nov_2026_customer / none / run 3: fails at ontology
+tx_count_nov_2026_customer / ddl / run 1: fails at ontology
+tx_count_nov_2026_customer / ddl / run 2: matches
+tx_count_nov_2026_customer / ddl / run 3: infra error
+tx_count_nov_2026_customer / ontology / run 1: matches
+tx_count_nov_2026_customer / ontology / run 2: matches
+tx_count_nov_2026_customer / ontology / run 3: matches
+tx_count_2024 / none / run 1: fails at ontology
+tx_count_2024 / none / run 2: fails at ontology
+tx_count_2024 / none / run 3: fails at ontology
+tx_count_2024 / ddl / run 1: matches
+tx_count_2024 / ddl / run 2: matches
+tx_count_2024 / ddl / run 3: infra error
+tx_count_2024 / ontology / run 1: matches
+tx_count_2024 / ontology / run 2: matches
+tx_count_2024 / ontology / run 3: matches
+customer_name_tx_counts / none / run 1: fails at ontology
+customer_name_tx_counts / none / run 2: fails at ontology
+customer_name_tx_counts / none / run 3: fails at ontology
+customer_name_tx_counts / ddl / run 1: matches
+customer_name_tx_counts / ddl / run 2: fails at ontology
+customer_name_tx_counts / ddl / run 3: fails at ontology
+customer_name_tx_counts / ontology / run 1: matches
+customer_name_tx_counts / ontology / run 2: matches
+customer_name_tx_counts / ontology / run 3: matches
+cards_per_brand / none / run 1: matches
+cards_per_brand / none / run 2: fails at ontology
+cards_per_brand / none / run 3: fails at ontology
+cards_per_brand / ddl / run 1: matches
+cards_per_brand / ddl / run 2: matches
+cards_per_brand / ddl / run 3: matches
+cards_per_brand / ontology / run 1: matches
+cards_per_brand / ontology / run 2: matches
+cards_per_brand / ontology / run 3: matches
