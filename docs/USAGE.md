@@ -4,28 +4,45 @@ This guide takes you from nothing to an ontology an agent can query, using only 
 
 The output shown below was produced by running these exact commands against this repository, with two edits: the database name is shown as `postgres`, and long outputs are trimmed.
 
-## 0. What you need
+## What you need
 
 - [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer
-- a PostgreSQL with the pgvector extension; the script below starts one with Apple's `container` CLI
-- oMLX server with the bge-small-en-v1.5-8bit model for embedding in 384 dimensions.
+- A PostgreSQL with the pgvector extension
+- A LLM local server, like oMLX with the bge-small-en-v1.5-8bit model for embedding in 384 dimensions.
 
-## 1. Set up
+## Set up
 
+* Define Variables and start Postgres Server
 ```bash
 uv sync --extra dev
 ./scripts/start_postgresql.sh          # PostgreSQL + pgvector on localhost:5433, idempotent
 export DATABASE_URL=postgresql://ontology:ontology@localhost:5433/postgres
-export EMBEDDING_URL=http://localhost:7999/v1 EMBEDDING_MODEL=bge-small-en-v1.5-8bit EMBEDDING_API_KEY=local-key
-uv run pytest                          # optional: the suite, storage tests included
+export EMBEDDING_URL=http://localhost:7999/v1 EMBEDDING_MODEL=bge-small-en-v1.5-8bit EMBEDDING_API_KEY=local-key EMBEDDING_DIM=384
 ```
 
-## 2. See what each source knows
+* Validate the tests
+```sh
+uv run pytest  # optional: the suite, storage tests included
+```
+
+## Verify what each source knows
 
 `streamhouse-build --dry-run` runs the extractors for the sources you give it, merges them and prints what it found, without touching the database.
 
+`--json` prints the merged ontology (entities, relationships and `flink_metadata`) on stdout, with the summary on stderr, and `-o FILE` writes the same JSON to a file. `-v` shows debug logging. Warnings, such as a missing description or a statement that cannot be parsed, go to stderr and never stop the run. Give only one source to look at just that extractor.
+
+### From Flink SQL file
+
+The extractor understands `CREATE TABLE` (with the Confluent `DISTRIBUTED BY ... INTO n BUCKETS` clause), `CREATE TABLE/VIEW ... AS SELECT` and `INSERT INTO ... SELECT`. `flink_metadata` lists, per table, the topic, primary key, event-time column and changelog mode; a table without a watermark has no event time and is unsafe for temporal joins. `--flink-sql` can be given several times.
+
+* Can be a unique SQL file
 ```bash
-uv run streamhouse-build --flink-sql tests/golden_ontology.sql --dry-run
+uv run streamhouse-build --flink-sql tests/golden_ontology.sql --dry-run --json
+```
+
+* Can be a folder with multiple SQL files:
+```sh
+uv run streamhouse-build --flink-sql path/to/sql_directory --dry-run --json  
 ```
 
 Example of output
@@ -38,11 +55,17 @@ dry run: nothing written
 
 Add `--json` to print the ontology itself (entities, relationships, and `flink_metadata` with the topic, primary key, event time and changelog mode of each table), or `-o file.json` to write it to a file. The Flink SQL gives tables, columns and types, primary keys, event time (from `WATERMARK FOR`), changelog mode, and the joins found in the `INSERT ... SELECT` pipelines. A table with no event time cannot take part in temporal joins.
 
-The other two sources work the same way:
+### From dbt models
+
+
+Reads the `models:` and `sources:` of the YAML files under `model-paths`, and parses each model's `.sql` file (Jinja is rendered away; `ref()` and `source()` are resolved) for lineage and joins. The `flink_metadata` holds the topic, primary key, changelog mode (from `config(with=...)`) and watermark each model declares.
+
 
 ```bash
-uv run streamhouse-build --dbt-path $YOUR_PROJECT/pipelines--dry-run
+uv run streamhouse-build --dbt-path $YOUR_PROJECT/pipelines --dry-run --json
 ```
+
+### From Schema Registry
 
 ```bash
 export SCHEMA_REGISTRY_URL=https://psrc-xxxxx.region.provider.confluent.cloud
@@ -50,39 +73,83 @@ export SCHEMA_REGISTRY_API_KEY=... SCHEMA_REGISTRY_API_SECRET=...      # or put 
 uv run streamhouse-build --schema-subject orders-value --schema-subject customers-value --dry-run
 ```
 
-(The Schema Registry command needs credentials, so it is not run here.) Give one source to see only what its extractor finds; give several to see how they merge.
 
-## 3. Build the ontology
+The URL can also be given with `--registry-url`. Credentials are read from the environment, from a `.env` file found from the working directory upward, or from a file passed with `--env-file`; they are never accepted as command-line arguments. Each subject's latest version is fetched. 
 
-`streamhouse-build` extracts from every source you name, merges them, stores the result in PostgreSQL and embeds it for search.
+Give one source to see only what its extractor finds; give several to see how they merge.
 
+### What comes out
+
+Every extractor produces entities and relationships; the dbt and Flink SQL extractors also produce Flink metadata.
+
+Entities are either an `EntityType` (a table, model or record) or a `ValueType` (a column or field), and carry the `source` they came from: `dbt`, `flink` or `schema_registry`.
+
+| Relationship | Meaning | Produced by |
+|---|---|---|
+| `has_field` | table or record to column; its metadata holds the data type (Flink and Schema Registry) | all |
+| `references` | lineage: a model or sink table to each table it reads; a field to a nested record | dbt, Flink SQL, Schema Registry |
+| `joins_to` | left table to joined table; metadata has the join type, key pairs and whether it is a temporal join | dbt, Flink SQL |
+
+Ids are stable and encode where an entity came from:
+
+| Source | Table or record | Column or field |
+|---|---|---|
+| dbt | `dbt:<model>` or `dbt:source:<source>.<table>` | `<table id>.<column>` |
+| Flink | `flink:<table>` (lower case) | `flink:<table>.<column>` |
+| Schema Registry | `schema_registry:<subject>`, nested `schema_registry:<subject>#<path>` | `<record id>.<field>` |
+
+Flink metadata (primary key, event-time column, watermark expression, changelog mode, topic) is keyed by the table's entity id.
+
+JSON shape of `sql --json` (`dbt` and `schema` omit `flink_metadata`):
+
+```json
+{
+  "entities": [{"id": "flink:orders", "name": "orders", "type": "EntityType", "description": "", "source": "flink", "iri": null}],
+  "relationships": [{"id": "...", "source_entity_id": "flink:orders", "target_entity_id": "flink:customers", "type": "joins_to", "metadata": {"keys": [["customer_id", "customer_id"]]}}],
+  "flink_metadata": {"flink:orders": {"entity_id": "flink:orders", "primary_key": ["order_id"], "event_time_column": "order_time", "watermark_strategy": "order_time - INTERVAL '5' SECOND", "changelog_mode": "append", "topic_name": "orders"}}
+}
+```
+
+## Build the ontology
+
+`streamhouse-build` extracts from every source you name, merges them, stores the result in PostgreSQL and embeds it for search. You need Postgresql and the LLM URL and embedding models depployed.
+
+Embeddings come from a model served over an OpenAI-compatible `/embeddings` API (oMLX, vLLM, OpenAI...): set `EMBEDDING_URL` (such as `http://localhost:7999/v1`), `EMBEDDING_MODEL` and, if the server needs one, `EMBEDDING_API_KEY`. Changing the model means rebuilding the database, since vectors of two models cannot be compared. `streamhouse-tools search` needs the same settings.
+
+```bash
+cp .env.example .env     # once: local settings (database, embedding server, chat model), git-ignored, found from the working directory upward
+uv run streamhouse-build --dbt-path path/to/dbt --flink-sql path/to/sql --schema-subject orders-value
+```
+
+
+Useful options:
+
+| Option | Meaning |
+|---|---|
+| `--dbt-path DIR` | a dbt project |
+| `--flink-sql PATH` | a Flink SQL file or a directory of `*.sql`; repeatable |
+| `--schema-subject NAME` | a Schema Registry subject; repeatable; needs `--registry-url` or `SCHEMA_REGISTRY_URL` (credentials as for `extract schema`) |
+| `--db-url URL` | `postgresql://` URL, default `$DATABASE_URL`; `--env-file` reads these variables from a file |
+| `--replace` | also delete stored entities that are not part of this build; by default a build only adds and updates, so a partial build never erases earlier work |
+| `--no-embeddings` | skip the embedding step; without it the build needs `EMBEDDING_URL` and `EMBEDDING_MODEL` and stops before writing anything when they are missing |
+| `--dry-run` | extract and merge, print the result, store nothing (no database needed) |
+
+Combine sources in one build (`--dbt-path`, `--flink-sql` and `--schema-subject` can be given together).
+
+Tables with the same name become one entity, and a Schema Registry record is linked to its table through the Kafka topic. 
+
+At least one source is required. Sources are extracted first, so a failing source stops the build before anything is written; the schema is created or updated automatically. The output shows what each source gave, the merged totals, and any warnings from the merge (dropped relationships, join cycles, temporal joins on tables without event time). Re-running: stored rows are updated, and only entities whose text changed are embedded again.
+
+How sources are merged: tables with the same name (case-insensitive) become one entity, dbt first, then Flink, then Schema Registry, which also links to a table through its Kafka topic (`orders-value` and the Flink table with topic `orders`); columns merge per table; join edges that would close a cycle are dropped and reported.
+
+### From Flink SQL file
 ```bash
 uv run streamhouse-build --flink-sql tests/golden_ontology.sql
 ```
 
-```
-flink: 48 entities, 54 relationships, 8 tables with metadata
-merged: 48 entities, 54 relationships, 8 with Flink metadata
-warnings: 0
-stored in postgres on localhost (updated)
-embedded: 48 entities
-```
+Run it again and nothing is re-embedded, because no text changed.
 
-Run it again and nothing is re-embedded, because no text changed:
 
-```
-flink: 48 entities, 54 relationships, 8 tables with metadata
-merged: 48 entities, 54 relationships, 8 with Flink metadata
-warnings: 0
-stored in postgres on localhost (updated)
-embedded: 0 entities
-```
-
-Combine sources in one build (`--dbt-path`, `--flink-sql` and `--schema-subject` can be given together). Tables with the same name become one entity, and a Schema Registry record is linked to its table through the Kafka topic. Useful options:
-
-- `--dry-run` extracts and merges, prints the result and stores nothing; no database needed.
-- `--no-embeddings` skips the model.
-- `--replace` also deletes stored entities that are not part of this build. Without it a build only adds and updates, so a partial build never erases earlier work.
 
 ## 4. Ask the ontology questions
 
@@ -257,22 +324,22 @@ PASS select_filter  Filter paid orders above 100
 ]
 ```
 
-## 7. Use your own project
 
-Point the same commands at your sources:
+## Exporting to Apache Ossie
+
+`streamhouse-export` writes the stored ontology, with the enrichments you approved, as an [Apache Ossie](https://github.com/apache/ossie) semantic model, using the `apache-ossie` Python package (installed from git, pinned to a commit, because it is not on PyPI; the document is validated by its models).
 
 ```bash
-uv run streamhouse-build \
-  --dbt-path path/to/dbt_project \
-  --flink-sql path/to/flink_sql_directory \
-  --schema-subject orders-value --registry-url https://...
+uv run streamhouse-export --name retail                         # YAML to stdout
+uv run streamhouse-export --format json -o retail.ossie.json
 ```
 
-- `--flink-sql` accepts scripts, directories, and the output of `SHOW CREATE TABLE` from a Flink catalog (the Confluent `DISTRIBUTED BY ... INTO n BUCKETS` clause is understood).
-- Sources are extracted first, so a failing source (an unreachable registry, for example) stops the build before anything is written.
-- The more descriptions your dbt models and Flink tables carry, the better the semantic search and the enrichment prompts get.
+Tables with columns become datasets (source: the Kafka topic, with primary key), columns become fields with Ossie logical types (the event-time column is a time dimension), joins become relationships. What Ossie has no place for (changelog mode, watermark, topic, join type, temporal joins) goes into a `STREAMHOUSE` vendor extension. 
 
-## 8. When something goes wrong
+Approved enrichments add synonyms (`ai_context`), improved descriptions, metrics and joins. Sink tables with no known columns are left out.
+
+
+## When something goes wrong
 
 | Symptom | Cause and fix |
 |---|---|
@@ -284,10 +351,19 @@ uv run streamhouse-build \
 | `LLM call failed: Request timed out` | see the notes on small models above |
 | enrich shows `nothing to review` | everything proposed was already known, already approved, or below `--min-confidence`; check `warnings` |
 
-## 9. Clean up
+## Clean up
 
 ```bash
 container stop streamhouse-ontology-pg && container rm streamhouse-ontology-pg   # remove the database container
 ```
 
 To start the ontology over inside the same database, build with `--replace`.
+
+## Known limits
+
+- SQL is parsed with sqlglot and a vendored Flink dialect (`src/streamhouse_ontology/sqlglot_flink`). Process table function arguments (`TABLE t PARTITION BY ...`), `ALTER TABLE` and `EXECUTE STATEMENT SET` are not understood; such statements are skipped with a warning.
+- The offline parser behind `validate_flink_sql` does not cover all Flink SQL: `MATCH_RECOGNIZE`, process table functions and `CREATE TABLE ... LIKE` are reported as syntax errors (with a warning that it may be a parser gap).
+- Event time is taken only from `WATERMARK FOR`.
+- dbt seeds and dbt tests are ignored; a model defined only as a `.sql` file gets an entity without description.
+- Joins through a CTE or subquery, `USING` joins, cross joins and non-equi joins are not reported.
+- A table defined twice in a Flink script keeps its last definition, with a warning.
