@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 app = typer.Typer(help="Build the ontology from dbt, Flink SQL and Schema Registry and store it.", add_completion=False)
 
 
+# Single entry point that turns dbt, Flink SQL and Schema Registry sources into the stored, embedded ontology.
 @app.command()
 def build(
     dbt_path: Path | None = typer.Option(None, "--dbt-path", exists=True, file_okay=False, help="dbt project directory."),
@@ -148,6 +149,7 @@ def build(
         conn.close()
 
 
+# Console-script entry point so `streamhouse-build` runs the Typer app.
 def main() -> None:
     app()
 

@@ -13,19 +13,23 @@ _RELATIONSHIP_COLUMNS = "id, source_entity_id, target_entity_id, type, metadata"
 _FLINK_COLUMNS = "entity_id, primary_key, event_time_column, watermark_strategy, changelog_mode, topic_name, table_name"
 
 
+# Hydrate an Entity dataclass from a database result row.
 def _entity(row) -> Entity:
     return Entity(id=row[0], name=row[1], type=row[2], description=row[3], source=row[4], iri=row[5])
 
 
+# Hydrate a Relationship dataclass from a database result row.
 def _relationship(row) -> Relationship:
     return Relationship(id=row[0], source_entity_id=row[1], target_entity_id=row[2], type=row[3], metadata=row[4])
 
 
+# Hydrate a FlinkMetadata dataclass from a database result row.
 def _flink_metadata(row) -> FlinkMetadata:
     return FlinkMetadata(entity_id=row[0], primary_key=row[1], event_time_column=row[2],
                          watermark_strategy=row[3], changelog_mode=row[4], topic_name=row[5], table_name=row[6])
 
 
+# Format a float sequence as a pgvector literal string without requiring a custom driver adapter.
 def _vector_literal(vector) -> str:
     """pgvector text form, passed with a ::vector cast (no driver-side adapter needed)."""
     return "[" + ",".join(repr(float(x)) for x in vector) + "]"
@@ -37,11 +41,13 @@ class StorageLayer:
     Enrichment suggestions are written through persist_enrichments by the review CLI.
     """
 
+    # Bind the storage layer to an active PostgreSQL connection.
     def __init__(self, conn: psycopg.Connection):
         self.conn = conn
 
     # --- writing --------------------------------------------------------------------------
 
+    # Atomically upsert ontology entities, relationships, and Flink metadata without deleting stale rows.
     def persist_ontology(self, ontology: Ontology) -> None:
         """Insert or update every entity, relationship and Flink metadata row, atomically.
 
@@ -72,6 +78,7 @@ class StorageLayer:
                  for m in ontology.flink_metadata.values()],
             )
 
+    # Atomically sync the database to the current ontology while preserving surviving embeddings and enrichments.
     def replace_ontology(self, ontology: Ontology) -> None:
         """Make the stored ontology equal to `ontology`, atomically: upsert it, then delete what is missing.
 
@@ -87,6 +94,7 @@ class StorageLayer:
             db._execute(self.conn, "DELETE FROM ontology_entities WHERE NOT (id = ANY(%s))",
                         ([e.id for e in ontology.entities],))
 
+    # Wipe all ontology, metadata, embedding, and enrichment tables for a clean reset.
     def delete_ontology(self) -> None:
         """Empty every ontology table, including embeddings and enrichment suggestions (human approvals too)."""
         db._execute(
@@ -97,6 +105,7 @@ class StorageLayer:
 
     # --- reading --------------------------------------------------------------------------
 
+    # Look up one entity by case-insensitive name, preferring table entities over column entities.
     def query_entity(self, name: str) -> Entity | None:
         """One entity by case-insensitive name, preferring an EntityType over a ValueType of the same name."""
         row = db._fetch_one(
@@ -107,6 +116,7 @@ class StorageLayer:
         )
         return _entity(row) if row else None
 
+    # Fetch all entities matching a case-insensitive name across tables and columns.
     def query_entities(self, name: str) -> list[Entity]:
         """Every entity with this case-insensitive name (columns share names across tables)."""
         rows = db._fetch_all(
@@ -116,6 +126,7 @@ class StorageLayer:
         )
         return [_entity(r) for r in rows]
 
+    # Batch-load entities by their IDs into a lookup dictionary to avoid N+1 queries.
     def query_entities_by_ids(self, entity_ids: list[str]) -> dict[str, Entity]:
         """The stored entities among the given ids, keyed by id."""
         rows = db._fetch_all(
@@ -123,6 +134,7 @@ class StorageLayer:
         )
         return {r[0]: _entity(r) for r in rows}
 
+    # List all stored entities, optionally filtered by type, in deterministic name order.
     def query_all_entities(self, entity_type: str | None = None) -> list[Entity]:
         """All entities (optionally one type) ordered by name, then id."""
         rows = db._fetch_all(
@@ -133,6 +145,7 @@ class StorageLayer:
         )
         return [_entity(r) for r in rows]
 
+    # Fetch all incoming and outgoing relationships for an entity in insertion order.
     def query_relationships(self, entity_id: str) -> list[Relationship]:
         """Relationships where the entity is the source or the target, in insertion order."""
         rows = db._fetch_all(
@@ -143,18 +156,22 @@ class StorageLayer:
         )
         return [_relationship(r) for r in rows]
 
+    # Load every stored relationship in insertion order for graph and ontology reconstruction.
     def query_all_relationships(self) -> list[Relationship]:
         rows = db._fetch_all(self.conn, f"SELECT {_RELATIONSHIP_COLUMNS} FROM ontology_relationships ORDER BY seq")
         return [_relationship(r) for r in rows]
 
+    # Fetch Flink-specific metadata for a single table entity if present.
     def query_flink_metadata(self, entity_id: str) -> FlinkMetadata | None:
         row = db._fetch_one(self.conn, f"SELECT {_FLINK_COLUMNS} FROM flink_metadata WHERE entity_id = %s", (entity_id,))
         return _flink_metadata(row) if row else None
 
+    # Load all Flink metadata keyed by entity ID for bulk table inspection and DDL generation.
     def query_all_flink_metadata(self) -> dict[str, FlinkMetadata]:
         rows = db._fetch_all(self.conn, f"SELECT {_FLINK_COLUMNS} FROM flink_metadata ORDER BY entity_id")
         return {r[0]: _flink_metadata(r) for r in rows}
 
+    # Reconstruct the full in-memory Ontology object from PostgreSQL for validation and export.
     def load_ontology(self) -> Ontology:
         """The whole stored ontology (entities by name, relationships in insertion order)."""
         return Ontology(
@@ -165,6 +182,7 @@ class StorageLayer:
 
     # --- embeddings -----------------------------------------------------------------------
 
+    # Atomically store or update entity vectors and their source texts in pgvector.
     def upsert_embeddings(self, rows: list[tuple[str, list[float], str]]) -> None:
         """Insert or replace (entity_id, vector, embedded text) rows atomically; entities must exist."""
         with self.conn.transaction(), self.conn.cursor() as cur:
@@ -175,6 +193,7 @@ class StorageLayer:
                 [(entity_id, _vector_literal(vector), text) for entity_id, vector, text in rows],
             )
 
+    # Fetch previously embedded texts so the pipeline can skip unchanged entities.
     def query_embedding_texts(self, entity_ids: list[str]) -> dict[str, str]:
         """The text each given entity was embedded from, for those that have an embedding."""
         rows = db._fetch_all(
@@ -184,12 +203,14 @@ class StorageLayer:
         )
         return dict(rows)
 
+    # Retrieve the stored vector for a single entity as a list of floats.
     def query_embedding(self, entity_id: str) -> list[float] | None:
         row = db._fetch_one(
             self.conn, "SELECT embedding::text FROM ontology_embeddings WHERE entity_id = %s", (entity_id,)
         )
         return [float(x) for x in json.loads(row[0])] if row else None
 
+    # Run pgvector cosine similarity search to return the closest entities for semantic search.
     def query_similar_embeddings(self, vector: list[float], limit: int = 5) -> list[tuple[Entity, float]]:
         """The `limit` entities closest to `vector` by cosine similarity (1.0 = same direction), best first."""
         literal = _vector_literal(vector)
@@ -204,6 +225,7 @@ class StorageLayer:
 
     # --- enrichment suggestions -----------------------------------------------------------
 
+    # Atomically upsert reviewed enrichment suggestions keyed by entity, type, and fingerprint.
     def persist_enrichments(self, suggestions: list[Suggestion], approved: bool = True) -> None:
         """Store reviewed suggestions atomically, marked human-approved by default.
 
@@ -219,6 +241,7 @@ class StorageLayer:
                 [(s.entity_id, s.type, fingerprint(s), Jsonb(s.to_dict()), approved, approved) for s in suggestions],
             )
 
+    # Load human-approved enrichment suggestions in creation order for ontology rebuilding.
     def query_enrichments(self) -> list[Suggestion]:
         """The approved suggestions stored for entities, oldest first."""
         rows = db._fetch_all(

@@ -22,10 +22,12 @@ Answer with JSON only, in this form:
 class SynonymsAgent:
     """Suggestions that repeat what is already there, or name columns that do not exist, are dropped."""
 
+    # Configure the synonyms agent with its LLM and the minimum confidence to keep.
     def __init__(self, llm: StructuredLLM, min_confidence: float = 0.0):
         self.llm = llm
         self.min_confidence = min_confidence
 
+    # Ask the LLM for synonyms and better descriptions per table and return the useful ones.
     def suggest_synonyms(self, ontology: Ontology) -> AgentResult:
         result = AgentResult()
         for table in OntologyIndex(ontology).with_columns():
@@ -34,6 +36,10 @@ class SynonymsAgent:
             except LLMError as exc:
                 result.warnings.append(f"synonyms: LLM call for table '{table.name}' failed: {exc}")
                 continue
+            except KeyboardInterrupt:
+                result.interrupted = True
+                result.warnings.append("synonyms: interrupted; keeping what was proposed so far")
+                break
             if answer.table is not None:
                 self._add(result, table, None, answer.table)
             for text in answer.columns:
@@ -44,6 +50,7 @@ class SynonymsAgent:
                 self._add(result, table, column, text)
         return result
 
+    # Turn one table or column answer into a suggestion only if it adds a new description or synonym.
     def _add(self, result: AgentResult, table: Table, column, text: EntityText) -> None:
         name, entity_id, original = (table.name, table.id, table.description) if column is None else (
             column.name, column.id, column.description)

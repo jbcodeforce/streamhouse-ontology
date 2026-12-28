@@ -12,6 +12,7 @@ SILVER_PREFIXES = ("src_", "stg_")
 _RANK = {"gold": 3, "silver": 2, None: 1, "bronze": 0}
 
 
+# Classify a table as gold, silver or bronze from dbt naming so the curated one can be preferred.
 def layer_of(table: Entity) -> str | None:
     """"gold", "silver", "bronze" or None (unknown) for a table entity."""
     if table.id.startswith("dbt:source:"):
@@ -24,11 +25,13 @@ def layer_of(table: Entity) -> str | None:
     return None
 
 
+# Turn a layer into a sortable score so the most curated table wins a business-term lookup.
 def layer_rank(layer: str | None) -> int:
     """Higher is more curated: gold 3, silver 2, unknown 1, bronze 0."""
     return _RANK[layer]
 
 
+# Reduce table names to the business term so raw and curated variants resolve to the same concept.
 def base_name(name: str) -> str:
     """The business term inside a table name: lower-cased, one layer prefix and any `catalog.schema.` removed
     (`dim_transactions` and `cdc.public.transactions` are both `transactions`)."""
@@ -39,6 +42,7 @@ def base_name(name: str) -> str:
     return name
 
 
+# Return the name Flink must use on the cluster, which can differ from the entity's name.
 def physical_name(table: Entity, metadata: FlinkMetadata | None) -> str:
     """The table's name on the cluster: the declared one (a dbt source's identifier), else the entity name."""
     return metadata.table_name if metadata and metadata.table_name else table.name

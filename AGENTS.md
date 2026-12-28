@@ -48,3 +48,4 @@ Work follows the plan task by task.
 | Golden-query test harness (30 queries, 11 must-fail cases) | done |
 | Documentation: README, [docs/USAGE.md](docs/USAGE.md) walkthrough, research notes | done |
 | Export to Ossie documents: `streamhouse-export` | done |
+

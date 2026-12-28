@@ -40,10 +40,12 @@ _SR_PREFIX = "schema_registry:"
 
 
 class OntologyBuilder:
+    # Start with empty warning and merge logs that each merge call fills in for the caller to report.
     def __init__(self) -> None:
         self.warnings: list[str] = []  # dropped or doubtful items of the last merge
         self.merges: list[str] = []  # entity merge decisions of the last merge
 
+    # Combine the dbt, Flink and Schema Registry views into the single consistent ontology that gets stored.
     def merge(
         self,
         dbt_entities=(), dbt_relationships=(),
@@ -78,16 +80,19 @@ class OntologyBuilder:
         self._flag_unsafe_temporal_joins(entities, relationships, metadata)
         return Ontology(entities=entities, relationships=relationships, flink_metadata=metadata)
 
+    # Record a dropped or doubtful item both for the build summary and for the log.
     def _warn(self, message: str) -> None:
         self.warnings.append(message)
         log.warning(message)
 
+    # Record a merge decision so the result stays explainable after the fact.
     def _merged(self, message: str) -> None:
         self.merges.append(message)
         log.info(message)
 
     # --- entities -------------------------------------------------------------------------
 
+    # Unify the same table or column seen by several sources into one entity with a stable id.
     def _merge_entities(self, sources, flink_metadata) -> tuple[list[Entity], dict[str, str]]:
         canonical: dict[str, Entity] = {}  # surviving id -> merged entity
         origins: dict[str, set[str]] = {}  # surviving id -> sources merged into it
@@ -98,12 +103,14 @@ class OntologyBuilder:
         parent_of = {r.target_entity_id: r.source_entity_id
                      for _, _, rels in sources for r in rels if r.type == "has_field"}
 
+        # Register an entity as a new survivor, so later sources can merge into it.
         def add(entity: Entity, source: str) -> str:
             canonical[entity.id] = replace(entity)
             origins[entity.id] = {source}
             remap[entity.id] = entity.id
             return entity.id
 
+        # Fold a duplicate into its survivor, keeping the first source's identity and filling gaps.
         def absorb(target_id: str, entity: Entity, source: str, reason: str) -> None:
             target = canonical[target_id]
             if not target.description and entity.description:
@@ -114,6 +121,7 @@ class OntologyBuilder:
             remap[entity.id] = target_id
             self._merged(f"{entity.id} merged into {target_id} ({reason})")
 
+        # Keep merges across sources only, so same-named nodes of one source stay separate.
         def free(candidates: list[str], source: str) -> list[str]:
             return [c for c in candidates if source not in origins[c]]
 
@@ -151,6 +159,7 @@ class OntologyBuilder:
         ordered = list(dict.fromkeys(remap[e.id] for _, entities, _ in sources for e in entities))
         return [canonical[i] for i in ordered], remap
 
+    # Decide which existing table a new one is the same as, preferring the Kafka topic link for registry records.
     def _match_table(self, e: Entity, source: str, tables, topics, free) -> tuple[str | None, str]:
         """The surviving table `e` should merge into, with the reason, or (None, "")."""
         if source == SCHEMA_REGISTRY and e.id.startswith(_SR_PREFIX):
@@ -168,6 +177,7 @@ class OntologyBuilder:
         candidates = free(tables.get(e.name.lower(), []), source)
         return (self._pick(e, candidates), "same name") if candidates else (None, "")
 
+    # Resolve an ambiguous table match deterministically and warn that a choice was made.
     def _pick(self, e: Entity, candidates: list[str]) -> str:
         if len(candidates) > 1:
             self._warn(f"{e.id} matches several entities {candidates}; merged into the first")
@@ -175,6 +185,7 @@ class OntologyBuilder:
 
     # --- relationships --------------------------------------------------------------------
 
+    # Remap edges to surviving ids and drop broken or duplicate ones so the store's foreign keys hold.
     def _merge_relationships(self, tagged: list[tuple[str, Relationship]], remap: dict[str, str]) -> list[Relationship]:
         merged: dict[tuple, Relationship] = {}
         used_ids: set[str] = set()
@@ -202,6 +213,7 @@ class OntologyBuilder:
                                        type=r.type, metadata=dict(r.metadata))
         return list(merged.values())
 
+    # Keep join edges acyclic so agents never get a looping join path.
     def _drop_join_cycles(self, relationships: list[Relationship]) -> list[Relationship]:
         """Keep joins_to edges in order, dropping each one that would close a directed cycle."""
         adjacent: dict[str, list[str]] = {}
@@ -219,6 +231,7 @@ class OntologyBuilder:
 
     # --- Flink metadata -------------------------------------------------------------------
 
+    # Derive each registry table's Kafka topic from its subject name so it can link to Flink tables.
     @staticmethod
     def _registry_metadata(entities) -> dict[str, FlinkMetadata]:
         """The topic of every top-level Schema Registry table: Confluent Cloud names a subject `<topic>-value`
@@ -231,6 +244,7 @@ class OntologyBuilder:
                 found[e.id] = FlinkMetadata(entity_id=e.id, primary_key=[], topic_name=subject_topic(subject))
         return found
 
+    # Re-key Flink metadata to the surviving entity ids and drop what points at nothing.
     def _remap_metadata(self, flink_metadata: dict[str, FlinkMetadata], remap: dict[str, str],
                         quiet: bool = False) -> dict[str, FlinkMetadata]:
         """Metadata keyed by the surviving entity ids; `quiet` keeps the first of duplicates without a warning."""
@@ -246,6 +260,7 @@ class OntologyBuilder:
                 result[target] = replace(m, entity_id=target)
         return result
 
+    # Let dbt's declared streaming semantics win and the Flink DDL fill what dbt leaves out.
     @staticmethod
     def _combine_metadata(dbt: dict[str, FlinkMetadata], flink: dict[str, FlinkMetadata]) -> dict[str, FlinkMetadata]:
         """One metadata per table, the dbt declaration first and the Flink DDL filling what it leaves out.
@@ -265,6 +280,7 @@ class OntologyBuilder:
                 topic_name=d.topic_name or f.topic_name, table_name=d.table_name or f.table_name)
         return result
 
+    # Give tables without a declared watermark Confluent Cloud's implicit event time so they stay joinable.
     @staticmethod
     def _with_confluent_cloud_defaults(entities: list[Entity], metadata: dict[str, FlinkMetadata]) -> dict[str, FlinkMetadata]:
         """Metadata for every table, with event time and watermark filled in where none is declared."""
@@ -280,6 +296,7 @@ class OntologyBuilder:
             result[entity.id] = current
         return result
 
+    # Warn about temporal joins that would be wrong or fail on Flink for lack of event time or key.
     def _flag_unsafe_temporal_joins(self, entities, relationships, metadata) -> None:
         """Warn when a temporal join involves a table without event time, or a right side without a key."""
         names = {e.id: e.name for e in entities}

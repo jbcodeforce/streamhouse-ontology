@@ -18,6 +18,7 @@ from streamhouse_ontology.storage.queries import StorageLayer
 app = typer.Typer(help="Validate golden Flink SQL queries against the stored ontology.", add_completion=False)
 
 
+# Gate CI by running golden Flink SQL queries against the stored ontology and failing on regressions.
 @app.command()
 def validate(
     golden_queries: Path = typer.Option(..., "--golden-queries", exists=True, dir_okay=False, help="JSON list of golden queries."),
@@ -61,6 +62,7 @@ def validate(
         raise typer.Exit(1)
 
 
+# Console-script entry point so `streamhouse-validate` runs the Typer app.
 def main() -> None:
     app()
 

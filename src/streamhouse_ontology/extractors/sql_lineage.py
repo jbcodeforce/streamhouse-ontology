@@ -27,12 +27,14 @@ _DISTRIBUTED = re.compile(
 _WITHIN = re.compile(r"\bWITHIN\s+INTERVAL\s+'[^']*'\s+\w+(?:\s+TO\s+\w+)?", re.IGNORECASE)
 
 
+# Remove Confluent-only clauses the dialect cannot parse and the ontology does not need.
 def strip_confluent_clauses(sql: str) -> str:
     """Remove clauses the dialect cannot parse and the ontology does not need, before parsing:
     DISTRIBUTED [BY [HASH](cols)] INTO n BUCKETS and the WITHIN INTERVAL of a MATCH_RECOGNIZE pattern."""
     return _WITHIN.sub("", _DISTRIBUTED.sub("", sql))
 
 
+# Keep parse error messages short by dropping sqlglot's multi-line excerpt.
 def _first_line(exc: Exception) -> str:
     """sqlglot messages append a multi-line, ANSI-coloured excerpt of the SQL; keep only the first line."""
     return str(exc).strip().splitlines()[0] if str(exc).strip() else exc.__class__.__name__
@@ -58,6 +60,7 @@ class SqlAnalysis:
     joins: list[JoinInfo]
 
 
+# Split a script safely on real semicolons so each statement can be parsed on its own.
 def split_statements(sql: str, dialect: str = DEFAULT_DIALECT) -> list[str]:
     """Split a script on top-level semicolons (not those inside strings or comments); blanks are dropped."""
     try:
@@ -73,6 +76,7 @@ def split_statements(sql: str, dialect: str = DEFAULT_DIALECT) -> list[str]:
     return [c.strip() for c in chunks if c.strip()]
 
 
+# Entry point that gives the dbt extractor the tables and equi-joins of a model's SQL.
 def analyze_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> SqlAnalysis:
     """Return the physical tables and equi-joins of a query; CTEs and subqueries are looked through."""
     try:
@@ -82,6 +86,7 @@ def analyze_sql(sql: str, dialect: str = DEFAULT_DIALECT) -> SqlAnalysis:
     return analyze_expressions(statements)
 
 
+# Share table and join extraction with callers that already hold parsed statements.
 def analyze_expressions(expressions: list[exp.Expression]) -> SqlAnalysis:
     """Like analyze_sql for already-parsed statements (e.g. the SELECT inside a CREATE TABLE AS)."""
     try:
@@ -102,6 +107,7 @@ def analyze_expressions(expressions: list[exp.Expression]) -> SqlAnalysis:
     return SqlAnalysis(tables=tables, joins=joins)
 
 
+# Find the physical tables behind a FROM item, including inputs of windowing table functions.
 def _table_names(table: exp.Table) -> list[str]:
     """Names of the physical tables behind a FROM item; a table function like TABLE(TUMBLE(TABLE t, ...))
     holds its input tables in its arguments."""
@@ -110,6 +116,7 @@ def _table_names(table: exp.Table) -> list[str]:
     return [t.name for t in table.this.find_all(exp.Table) if t.name]
 
 
+# Turn a JOIN's equality conditions into join edges between physical left tables and the joined table.
 def _join_infos(join: exp.Join, sources: dict) -> list[JoinInfo]:
     """JoinInfos for one JOIN clause: one per physical left table appearing in its equality conditions."""
     right_alias = join.alias_or_name

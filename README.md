@@ -4,11 +4,11 @@
 
 The goal of this repository, is to implement a set of tools to build an ontology of a streaming data platform, a streamhouse, so that LLM agents can write semantically correct Flink SQL.
 
-> This repository was started as a [research](https://github.com/jbcodeforce/research) specified by me and implemented with IBM Bob, Anthropic Claude, local LLM with pi.dev. Then completely refactorised by me, while AI was used for test developments, code documentation and as advisor on some code improvement. I also used [this engineering AI skills and tools](https://github.com/jbcodeforce/engineering) based on Matt Pocock's work to see how it helps on real project.
+> This repository was started as a [research](https://github.com/jbcodeforce/research) specified by me and implemented with IBM Bob, Anthropic Claude, local LLM with pi.dev. Then completely refactorised by me, while AI was used for test developments, code documentation and as advisor on some code improvement. I also used [this engineering AI skills and tools](https://github.com/jbcodeforce/engineering) based on Matt Pocock's work to see how it may help on this project.
 
-An agent that only sees table names, or a simple table definition, guesses at joins, event time and keys. This project extracts what is already known about the platform from three places, merges it into an ontology based on [Apache Ossie](https://github.com/apache/ossie), and stores it in PostgreSQL with pgvector so an agent can query it.
+Using an agent to write Flink SQL queries only sees table names, or a simple table definition, guesses at joins, event time and keys. This project extracts what is already known about the platform from three places, merges it into an ontology based on [Apache Ossie](https://github.com/apache/ossie), and stores it in PostgreSQL with pgvector so an agent can query it.
 
-The example of queries a user may be able to execute on Streamhouse data are cross tables:
+User then use LLM agent with tools defined in this repository to use the ontology so Flink SQL queries will be more accurate. For example user may be able to execute queries on Streamhouse data:
 
 > Give me the customer name, email, phone number for each order not cancelled
 
@@ -41,3 +41,13 @@ To support the ontology creation I also used another project: [the Streamhouse c
 For real project usage, starting from a Confluent dbt project, or with Flink SQL, see the [docs/usage.md](docs/usage.md) as a walk through every step with real output, including the agent tools.
 
 For testing with all elements of this repository [see the dev practice notes](./docs/dev_practices.md).
+
+---
+
+# Does the ontology help an agent write Flink SQL?
+
+A measured comparison, run on the streamhouse_c360_demo pipeline deployed on Confluent Cloud. An Agno agent, the `QueryAssistant`, turns a plain-English business question into one Flink SQL query. The same model answers the same questions in three arms, and each final query is executed as a snapshot query and compared with the result of a reference query.
+
+Tests gave 97% right answers with the ontology against 62% with DDL and 14% with no context.
+
+The [code is under src/query-assistant-demo](https://github.com/jbcodeforce/streamhouse-ontology/tree/main/src/query-assistant-demo).

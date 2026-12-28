@@ -36,6 +36,7 @@ class LLMOutputError(LLMError):
 
 
 class StructuredLLM(Protocol):
+    # Define the one LLM capability the agents need, so tests can swap in a fake model.
     def ask(self, prompt: str, schema: type[T]) -> T:
         """Send the prompt and return the model's answer as an instance of `schema`."""
 
@@ -50,6 +51,7 @@ class LLMConfig:
     disable_thinking: bool = False
 
 
+# Read and validate the LLM endpoint settings from the environment so misconfiguration fails early.
 def config_from_env(environ: Mapping[str, str] | None = None, url: str | None = None,
                     model: str | None = None) -> LLMConfig:
     """LLM settings from LLM_URL / LLM_MODEL / LLM_API_KEY (or OPENAI_API_KEY); arguments override."""
@@ -82,9 +84,11 @@ def config_from_env(environ: Mapping[str, str] | None = None, url: str | None = 
 class AgnoLLM:
     """Asks an Agno model for JSON and parses it into the requested pydantic schema."""
 
+    # Wrap an Agno model so the agents depend on the small StructuredLLM interface only.
     def __init__(self, model):
         self.model = model
 
+    # Run one prompt through Agno and turn any failure or odd answer into an LLMError.
     def ask(self, prompt: str, schema: type[T]) -> T:
         agent = Agent(model=self.model, output_schema=schema, use_json_mode=True,
                       instructions=SYSTEM_PROMPT, markdown=False, telemetry=False)
@@ -97,6 +101,7 @@ class AgnoLLM:
         return _coerce(response.content, schema)
 
 
+# Build the Agno client for the configured OpenAI-compatible endpoint, including thinking and retry options.
 def make_llm(config: LLMConfig) -> AgnoLLM:
     """An AgnoLLM for the configured OpenAI-compatible endpoint."""
     extra_body = {"chat_template_kwargs": {"enable_thinking": False}} if config.disable_thinking else None
@@ -105,6 +110,7 @@ def make_llm(config: LLMConfig) -> AgnoLLM:
                               extra_body=extra_body))
 
 
+# Normalize whatever Agno returns (model, dict or text) into the requested schema or a clear LLMOutputError.
 def _coerce(content, schema: type[T]) -> T:
     """The answer as `schema`, whether Agno parsed it already or left raw text (possibly fenced or chatty)."""
     try:
@@ -120,6 +126,7 @@ def _coerce(content, schema: type[T]) -> T:
     raise LLMOutputError(f"unexpected answer of type {type(content).__name__}")
 
 
+# Recover the JSON object from chatty model text so small models that ignore JSON mode still work.
 def _parse_text(text: str, schema: type[T]) -> T:
     """Parse the JSON object in a model's text answer, ignoring <think> blocks, code fences and chatter."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).replace("```json", "").replace("```", "")

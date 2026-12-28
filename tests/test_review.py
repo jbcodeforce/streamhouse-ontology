@@ -66,10 +66,16 @@ def test_skip_rest_stops_the_review_and_keeps_what_was_approved():
     assert len(script.prompts) == 2 and "total_revenue" not in script.text
 
 
+def test_all_rest_approves_this_suggestion_and_every_one_after_it_without_asking_again():
+    script = Script("n", "a")
+    assert review(script, JOIN, SYNONYM, METRIC) == [SYNONYM, METRIC]
+    assert len(script.prompts) == 2
+
+
 def test_answers_are_forgiving_and_anything_else_is_asked_again():
     script = Script("maybe", "", " Y ")
     assert review(script, JOIN) == [JOIN]
-    assert len(script.prompts) == 3 and "y, n, e or s" in script.text
+    assert len(script.prompts) == 3 and "y, n, e, a or s" in script.text
 
 
 def test_the_review_follows_the_category_order_it_was_given():

@@ -18,6 +18,7 @@ class FlinkParser(SparkParser):
         "WATERMARK": lambda self: self._parse_watermark(),
     }
 
+    # Support Flink window TVF TABLE arguments before falling back to standard Spark primary parsing.
     def _parse_primary(self) -> exp.Expr | None:
         # Flink window TVFs: TUMBLE(TABLE clicks, DESCRIPTOR(ts), ...)
         index = self._index
@@ -29,6 +30,7 @@ class FlinkParser(SparkParser):
             self._retreat(index)
         return super()._parse_primary()
 
+    # Parse Flink WATERMARK FOR <column> AS <expr> table constraints into a Watermark AST node.
     def _parse_watermark(self) -> Watermark:
         self._match_text_seq("FOR")
         column = self._parse_column()
@@ -36,6 +38,7 @@ class FlinkParser(SparkParser):
         expression = self._parse_expression()
         return self.expression(Watermark(column=column, expression=expression))
 
+    # Parse Flink METADATA FROM/VIRTUAL column constraints before delegating other column constraints.
     def _parse_column_constraint(self) -> exp.ColumnConstraint | None:
         if self._match_text_seq("METADATA", advance=False):
             self._match_text_seq("METADATA")

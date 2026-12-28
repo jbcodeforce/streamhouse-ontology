@@ -357,3 +357,32 @@ def test_only_restricts_the_categories_that_are_asked(ontology):
 def test_an_unknown_category_is_rejected(ontology):
     with pytest.raises(ValueError, match="joins, synonyms, metrics"):
         EnrichmentOrchestrator(llm()).draft_enrichments(ontology, only={"jokes"})
+
+
+# --- synonyms already approved for the same entity ------------------------------------------
+
+def _syn(entity_id="t1", description=None, synonyms=()):
+    from streamhouse_ontology.enrichment.models import Suggestion
+    return Suggestion("synonym", "orders", entity_id,
+                      {"table": None, "description": description, "original_description": "", "synonyms": list(synonyms)})
+
+
+def test_approved_synonyms_and_descriptions_are_not_proposed_again():
+    from streamhouse_ontology.enrichment.models import without_known_text
+    approved = [_syn(description="Customer orders", synonyms=["purchases", "Sales"])]
+    left = without_known_text(_syn(description="customer  orders", synonyms=["sales", "baskets"]), approved)
+    assert left.detail["synonyms"] == ["baskets"] and left.detail["description"] is None
+    assert without_known_text(_syn(description="Customer orders", synonyms=["PURCHASES"]), approved) is None
+    other = _syn(entity_id="t2", synonyms=["purchases"])
+    assert without_known_text(other, approved) is other  # another entity is unaffected
+
+
+# --- Ctrl-C while drafting ----------------------------------------------------------------
+
+def test_ctrl_c_while_drafting_keeps_what_was_drafted_and_skips_the_remaining_agents(ontology):
+    fake = llm(synonyms=[table_answer("A better description"), KeyboardInterrupt()])
+    orchestrator = EnrichmentOrchestrator(fake)
+    drafts = orchestrator.draft_enrichments(ontology)
+    assert len(drafts["synonyms"]) == 1  # the answer before the interruption is kept
+    assert "metrics" not in drafts  # joins ran, synonyms were interrupted, metrics never started
+    assert has(orchestrator.warnings, "synonyms", "interrupted")

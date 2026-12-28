@@ -45,9 +45,41 @@ export YOUR_PROJECT=../streamhouse_c360_demo
 
 ## Build the ontology
 
+`streamhouse-build` extracts from every source you name, merges them, stores the result in PostgreSQL and embeds it for search. You need Postgresql and the LLM URL and embedding models depployed.
+
+Embeddings come from a model served over an OpenAI-compatible `/embeddings` API (oMLX, vLLM, OpenAI...): set `EMBEDDING_URL` (such as `http://localhost:7999/v1`), `EMBEDDING_MODEL` and, if the server needs one, `EMBEDDING_API_KEY`. Changing the model means rebuilding the database, since vectors of two models cannot be compared. `streamhouse-tools search` needs the same settings.
+
 `streamhouse-build --dry-run` runs the extractors for the sources you give it, merges them and prints what it found, without touching the database.
 
 `--json` prints the merged ontology (entities, relationships and `flink_metadata`) on stdout, with the summary on stderr, and `-o FILE` writes the same JSON to a file. `-v` shows debug logging. Warnings, such as a missing description or a statement that cannot be parsed, go to stderr and never stop the run. Give only one source to look at just that extractor.
+
+* Useful options:
+
+| Option | Meaning |
+|---|---|
+| `--dbt-path DIR` | a dbt project |
+| `--flink-sql PATH` | a Flink SQL file or a directory of `*.sql`; repeatable |
+| `--schema-subject NAME` | a Schema Registry subject; repeatable; needs `--registry-url` or `SCHEMA_REGISTRY_URL` (credentials as for `extract schema`) |
+| `--db-name NAME` | build into this database instead of the one in the URL; created if missing |
+| `--db-url URL` | `postgresql://` URL, default `$DATABASE_URL`; `--env-file` reads these variables from a file |
+| `--replace` | also delete stored entities that are not part of this build; by default a build only adds and updates, so a partial build never erases earlier work |
+| `--no-embeddings` | skip the embedding step; without it the build needs `EMBEDDING_URL` and `EMBEDDING_MODEL` and stops before writing anything when they are missing |
+| `--dry-run` | extract and merge, print the result, store nothing (no database needed) |
+
+Combine sources in one build (`--dbt-path`, `--flink-sql` and `--schema-subject` can be given together).
+
+Tables with the same name become one entity, and a Schema Registry record is linked to its table through the Kafka topic. 
+
+At least one source is required. Sources are extracted first, so a failing source stops the build before anything is written. The schema is created or updated automatically. The output shows what each source gave, the merged totals, and any warnings from the merge (dropped relationships, join cycles, temporal joins on tables without event time). 
+
+* Re-running: stored rows are updated, and only entities whose text changed are embedded again.
+
+* Tables with the same name (case-insensitive) become one entity, dbt first, then Flink, then Schema Registry, which also links to a table through its Kafka topic (`orders-value` and the Flink table with topic `orders`); columns merge per table; join edges that would close a cycle are dropped and reported.
+
+* Use for multiple sources:
+```bash
+uv run streamhouse-build --dbt-path path/to/dbt --flink-sql path/to/sql --schema-subject orders-value
+```
 
 ### From dbt models
 
@@ -115,6 +147,61 @@ iri field is set according to the following rules:
 
 dbt takes the project name from the name in dbt_project.yml, and falls back to the directory name.
 
+## Enrichment
+
+This step has an LLM to propose what the SQL extractors cannot know: potential new joins not defined yet, business synonyms and better descriptions, and metrics. The enrichement is built from the stored ontology, and add more to it.
+
+ Point it at any OpenAI-compatible endpoint, in the environment or a `.env` file:
+
+```bash
+export LLM_URL=http://localhost:11434/v1          # for example Ollama
+export LLM_MODEL=your-model
+export LLM_API_KEY=...                            # only if the endpoint needs one
+```
+
+```sh
+uv run streamhouse-enrich --min-confidence 0.8
+```
+
+`streamhouse-enrich` loads the stored ontology, asks the model for suggestions, and walks you through them. Approved suggestions are stored in the `enrichment_metadata` table, marked as human-approved.
+
+For each suggestion you see what it says, why, and the model's confidence, then answer `y` (approve), `n` (reject), `e` (edit), `a` (approve this one and all the rest) or `s` (skip the rest). Ctrl-D or Ctrl-C also stops, and keeps what you approved so far. Editing asks for each field in turn (Enter keeps it) and checks your edit against the ontology: join keys and metric columns must exist and a metric must be one aggregate expression. Edited suggestions are stored with `edited: true`.
+
+Here is an example of finding:
+
+```sh
+join: src_cards -> src_accounts   (confidence 0.95)
+  src_cards.account_id = src_accounts.account_id
+why: Cards are linked to accounts via account_id, connecting card holdings to their owning account.
+```
+
+| Option | Meaning |
+|---|---|
+| `--only CATEGORY` | `joins`, `synonyms` or `metrics`; repeatable. Each category costs LLM calls (joins one, the others one per table), so `--only joins` is a quick start |
+| `--min-confidence X` | drop suggestions the model is less sure about |
+| `--dry-run`, `--json` | print the suggestions (as JSON with `--json`) and stop |
+| `--llm-url`, `--model` | override `LLM_URL` and `LLM_MODEL` |
+| `--db-url`, `--env-file` | as for `streamhouse-build` |
+
+* Suggestions you approved are not shown again on later runs (re-approving updates the stored row), while rejected ones come back. Approving only records the suggestion: it does not change the ontology's joins, descriptions or agent tools yet.
+
+* Every suggestion is checked against the ontology before you see it: tables and columns must exist, a join must be new and must not close a cycle with the known joins, and a metric must be one aggregate expression over the table's own columns. What was dropped is listed under `warnings`. For example, asking for joins on this ontology, the model re-proposed three joins the ontology already knew and all three were dropped:
+
+```
+nothing to review
+warnings: 3
+  joins: dropped order_items -> orders: already known to the ontology
+  joins: dropped regions -> customers: already known to the ontology
+  joins: dropped rates -> orders: already known to the ontology
+```
+
+* Approved suggestions are stored in the `enrichment_metadata` table, marked human-approved
+
+
+* Notes on small models:
+  - Reasoning models spend minutes thinking before they answer. If calls time out, set `LLM_DISABLE_THINKING=1` (servers such as oMLX and vLLM then skip the reasoning) and keep `LLM_MAX_TOKENS` modest; both are bounded by default (`LLM_TIMEOUT` 300 s, `LLM_MAX_TOKENS` 8192).
+  - They sometimes return malformed JSON. Stray entries are dropped, and a table whose answer cannot be used shows up under `warnings` without stopping the run. Results differ from run to run.
+
 --- 
 
 ### From Flink SQL file
@@ -144,41 +231,6 @@ uv run streamhouse-build --schema-subject orders-value --schema-subject customer
 The URL can also be given with `--registry-url`. Credentials are read from the environment, from a `.env` file found from the working directory upward, or from a file passed with `--env-file`; they are never accepted as command-line arguments. Each subject's latest version is fetched. 
 
 Give one source to see only what its extractor finds; give several to see how they merge.
-
-
-
-## Build the ontology
-
-`streamhouse-build` extracts from every source you name, merges them, stores the result in PostgreSQL and embeds it for search. You need Postgresql and the LLM URL and embedding models depployed.
-
-Embeddings come from a model served over an OpenAI-compatible `/embeddings` API (oMLX, vLLM, OpenAI...): set `EMBEDDING_URL` (such as `http://localhost:7999/v1`), `EMBEDDING_MODEL` and, if the server needs one, `EMBEDDING_API_KEY`. Changing the model means rebuilding the database, since vectors of two models cannot be compared. `streamhouse-tools search` needs the same settings.
-
-```bash
-cp .env.example .env     # once: local settings (database, embedding server, chat model), git-ignored, found from the working directory upward
-uv run streamhouse-build --dbt-path path/to/dbt --flink-sql path/to/sql --schema-subject orders-value
-```
-
-
-Useful options:
-
-| Option | Meaning |
-|---|---|
-| `--dbt-path DIR` | a dbt project |
-| `--flink-sql PATH` | a Flink SQL file or a directory of `*.sql`; repeatable |
-| `--schema-subject NAME` | a Schema Registry subject; repeatable; needs `--registry-url` or `SCHEMA_REGISTRY_URL` (credentials as for `extract schema`) |
-| `--db-name NAME` | build into this database instead of the one in the URL; created if missing |
-| `--db-url URL` | `postgresql://` URL, default `$DATABASE_URL`; `--env-file` reads these variables from a file |
-| `--replace` | also delete stored entities that are not part of this build; by default a build only adds and updates, so a partial build never erases earlier work |
-| `--no-embeddings` | skip the embedding step; without it the build needs `EMBEDDING_URL` and `EMBEDDING_MODEL` and stops before writing anything when they are missing |
-| `--dry-run` | extract and merge, print the result, store nothing (no database needed) |
-
-Combine sources in one build (`--dbt-path`, `--flink-sql` and `--schema-subject` can be given together).
-
-Tables with the same name become one entity, and a Schema Registry record is linked to its table through the Kafka topic. 
-
-At least one source is required. Sources are extracted first, so a failing source stops the build before anything is written; the schema is created or updated automatically. The output shows what each source gave, the merged totals, and any warnings from the merge (dropped relationships, join cycles, temporal joins on tables without event time). Re-running: stored rows are updated, and only entities whose text changed are embedded again.
-
-How sources are merged: tables with the same name (case-insensitive) become one entity, dbt first, then Flink, then Schema Registry, which also links to a table through its Kafka topic (`orders-value` and the Flink table with topic `orders`); columns merge per table; join edges that would close a cycle are dropped and reported.
 
 ### From Flink SQL file
 ```bash
@@ -262,81 +314,6 @@ It embeds each entity's name and description with a model served over an OpenAI-
 
 Search works when the query is close to a name or description, and it improves with descriptions: columns without one are found by name alone. That is what the enrichment step is for.
 
-## 5. Enrich with an LLM
-
-LLM agents propose what the sources cannot know: joins, business synonyms and descriptions, and metrics. You review each suggestion; nothing is stored without your approval. Point it at any OpenAI-compatible endpoint, in the environment or a `.env` file:
-
-```bash
-export LLM_URL=http://localhost:11434/v1          # for example Ollama
-export LLM_MODEL=your-model
-export LLM_API_KEY=...                            # only if the endpoint needs one
-```
-
-Draft only, to see what the model proposes (here with metrics, which small models do well: 22 suggestions at confidence 0.85 or more, in about a minute):
-
-```bash
-uv run streamhouse-enrich --only metrics --min-confidence 0.85 --dry-run
-```
-
-```
-asking the model (this can take a while)...
-metrics (22):
-  [0.98] metric on customers: customer_count
-         definition: COUNT(*)
-         description: Total number of customers in the dimension table.
-         why: The table is a dimension with a primary key customer_id, so COUNT(*) gives the number of distinct customers held.
-  [0.98] metric on orders: total_order_value
-         definition: SUM(amount)
-         description: Total sum of all order amounts in the stream.
-         why: Direct aggregation of the order total amount column, giving the grand value of all orders.
-  [0.95] metric on orders: orders_by_currency
-         definition: COUNT(*)
-         description: Number of orders per currency.
-         group by: currency
-         why: Groups orders by currency to reveal which currencies dominate order volume.
-  ...
-```
-
-Every suggestion is checked against the ontology before you see it: tables and columns must exist, a join must be new and must not close a cycle with the known joins, and a metric must be one aggregate expression over the table's own columns. What was dropped is listed under `warnings`. For example, asking for joins on this ontology, the model re-proposed three joins the ontology already knew and all three were dropped:
-
-```
-nothing to review
-warnings: 3
-  joins: dropped order_items -> orders: already known to the ontology
-  joins: dropped regions -> customers: already known to the ontology
-  joins: dropped rates -> orders: already known to the ontology
-```
-
-To review for real, leave out `--dry-run`. For each suggestion answer `y` (approve), `n` (reject), `e` (edit) or `s` (skip the rest). Editing checks your changes against the ontology. This is a real session; the terminal does not echo typed answers, which were `y`, then `e` with Enter for each field and `currency` as the group-by column, then Ctrl-D. Note how the edit is refused because `currency` is not a column of `regions`, and how ending the input keeps the approval already given:
-
-```
-asking the model (this can take a while)...
-warnings: 0
-
-[1/2] metric on page_views: total_page_views   (confidence 0.98)
-    definition: COUNT(*)
-    description: Total number of page views observed.
-    why: A plain count of all rows gives the overall volume of traffic recorded in the stream.
-Approve? [y]es / [n]o / [e]dit / [s]kip rest: 
-[2/2] metric on regions: region_count   (confidence 0.98)
-    definition: COUNT(DISTINCT region_id)
-    description: Number of regions loaded in the reference table.
-    why: Only region_id is the primary key, so the number of distinct regions equals the number of region rows.
-Approve? [y]es / [n]o / [e]dit / [s]kip rest: name [region_count]: description [Number of regions loaded in the reference table.]: definition [COUNT(DISTINCT region_id)]: dimensions (comma separated) []:   unknown dimension 'currency' in table 'regions'
-dimensions (comma separated) []:   unknown dimension 'n' in table 'regions'
-dimensions (comma separated) []:   unknown dimension 's' in table 'regions'
-dimensions (comma separated) []: 
-review stopped; keeping what was approved so far
-approved 1 of 2 (metrics 1)
-```
-
-Approved suggestions are stored in the `enrichment_metadata` table, marked human-approved; suggestions you approved are not shown again on later runs, and rejected ones come back. Approving only records the suggestion: it does not yet change the ontology's joins, descriptions or the agent tools.
-
-Notes on small models:
-
-- Reasoning models spend minutes thinking before they answer. If calls time out, set `LLM_DISABLE_THINKING=1` (servers such as oMLX and vLLM then skip the reasoning) and keep `LLM_MAX_TOKENS` modest; both are bounded by default (`LLM_TIMEOUT` 300 s, `LLM_MAX_TOKENS` 8192).
-- They sometimes return malformed JSON. Stray entries are dropped, and a table whose answer cannot be used shows up under `warnings` without stopping the run. Results differ from run to run.
-
 ## 6. Check queries against the ontology
 
 `streamhouse-validate` runs a file of golden queries (Flink SQL an agent should be able to write) through the validator and exits with status 1 if one fails, so it can gate CI. The repository ships 30 for this ontology:
@@ -368,7 +345,7 @@ PASS select_filter  Filter paid orders above 100
 `streamhouse-export` writes the stored ontology, with the enrichments you approved, as an [Apache Ossie](https://github.com/apache/ossie) semantic model, using the `apache-ossie` Python package (installed from git, pinned to a commit, because it is not on PyPI; the document is validated by its models).
 
 ```bash
-uv run streamhouse-export --name retail                         # YAML to stdout
+uv run streamhouse-export --name c360                         # YAML to stdout
 uv run streamhouse-export --format json -o retail.ossie.json
 ```
 
@@ -377,25 +354,19 @@ Tables with columns become datasets (source: the Kafka topic, with primary key),
 Approved enrichments add synonyms (`ai_context`), improved descriptions, metrics and joins. Sink tables with no known columns are left out.
 
 
-## When something goes wrong
-
-| Symptom | Cause and fix |
-|---|---|
-| `uv run` prints nothing and exits 137 | the Python interpreter is being killed (seen with a uv-managed CPython 3.12.13 on macOS); rebuild the environment: `uv sync --extra dev --python 3.11` |
-| `error: no database URL` | pass `--db-url` or set `DATABASE_URL` |
-| `error: cannot connect to the database` | start it with `./scripts/start_postgresql.sh`; the URL is never echoed because it may hold a password |
-| `the ontology database is empty; run streamhouse-build first` | `enrich` and `validate` read what `build` stored |
-| `syntax error` on SQL that is valid Flink | the offline parser does not cover `MATCH_RECOGNIZE`, process table functions or `CREATE TABLE ... LIKE`; confirm on a cluster |
-| `LLM call failed: Request timed out` | see the notes on small models above |
-| enrich shows `nothing to review` | everything proposed was already known, already approved, or below `--min-confidence`; check `warnings` |
-
 ## Clean up
 
+* Stop postgresql server
 ```bash
 container stop streamhouse-ontology-pg && container rm streamhouse-ontology-pg   # remove the database container
 ```
 
-To start the ontology over inside the same database, build with `--replace`.
+* Reset to a clean database
+```sh
+./scripts/start_postgresql.sh --reset
+```
+
+* To start the ontology over the same database, build with `--replace`.
 
 ## Known limits
 

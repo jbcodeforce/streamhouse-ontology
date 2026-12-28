@@ -38,6 +38,7 @@ class _Type:
     container: str | None = None
 
 
+# Build the Flink ROW type of a nested record, or give up when a field has no faithful Flink type.
 def _row(record: SchemaRecord) -> str | None:
     """ROW<a INT, b STRING> for a record, or None if any field has no Flink type."""
     if any(f.flink_type is None for f in record.fields):
@@ -45,6 +46,7 @@ def _row(record: SchemaRecord) -> str | None:
     return "ROW<" + ", ".join(f"{f.name} {f.flink_type}" for f in record.fields) + ">"
 
 
+# Express arrays and maps in both source wording and Flink type while keeping the nested record.
 def _wrap(kind: str, inner: _Type) -> _Type:
     """array<...> / map<...> around an item type."""
     flink = None
@@ -67,6 +69,7 @@ _AVRO_LOGICAL = {
 }
 
 
+# Entry point for Avro schemas, returning the top-level record or None for non-record schemas.
 def parse_avro(schema, default_name: str = "") -> SchemaRecord | None:
     """The top-level record of an Avro schema (already JSON-decoded), or None if it is not a record."""
     if not (isinstance(schema, dict) and schema.get("type") == "record"):
@@ -75,10 +78,12 @@ def parse_avro(schema, default_name: str = "") -> SchemaRecord | None:
 
 
 class _Avro:
+    # Start with empty registries of named types and records in progress for one parse.
     def __init__(self) -> None:
         self.named: dict[str, dict] = {}  # full and simple names of the named types seen so far
         self.expanding: list[str] = []  # records being parsed, to stop recursive types
 
+    # Parse an Avro record with its namespace, registering it so later fields can reference it by name.
     def record(self, schema: dict, enclosing_ns: str | None, default_name: str = "") -> SchemaRecord:
         name = schema.get("name") or default_name
         namespace = name.rsplit(".", 1)[0] if "." in name else schema.get("namespace", enclosing_ns)
@@ -90,15 +95,18 @@ class _Avro:
         self.expanding.pop()
         return SchemaRecord(simple, schema.get("doc", ""), namespace, fields)
 
+    # Remember a named type under full and simple names so later references resolve.
     def _register(self, simple: str, full: str, schema: dict) -> None:
         self.named[full] = schema
         self.named.setdefault(simple, schema)
 
+    # Convert one Avro field into the neutral SchemaField with its resolved type.
     def _field(self, f: dict, ns: str | None) -> SchemaField:
         t = self._type(f.get("type"), ns)
         return SchemaField(f.get("name", ""), t.data_type, t.flink_type, t.nullable, f.get("doc", ""),
                            t.logical_type, t.nested, t.container)
 
+    # Resolve any Avro type expression into the neutral type, including logical types.
     def _type(self, t, ns: str | None) -> _Type:
         if isinstance(t, list):
             return self._union(t, ns)
@@ -127,17 +135,20 @@ class _Avro:
             return base
         return _Type(base.data_type, self._logical(logical, t) or base.flink_type, logical_type=logical)
 
+    # Build the fully qualified name of a named type from its own or the enclosing namespace.
     @staticmethod
     def _full(t: dict, ns: str | None) -> str:
         name = t.get("name", "")
         return name if "." in name else f"{t.get('namespace', ns)}.{name}" if t.get("namespace", ns) else name
 
+    # Map Avro logical types (decimal, timestamps, dates) to the matching Flink SQL types.
     @staticmethod
     def _logical(logical: str, t: dict) -> str | None:
         if logical == "decimal" and t.get("precision"):
             return f"DECIMAL({t['precision']}, {t.get('scale', 0)})"
         return _AVRO_LOGICAL.get(logical)
 
+    # Reduce unions to a nullable single type, or an untyped union when several types remain.
     def _union(self, members: list, ns: str | None) -> _Type:
         non_null = [m for m in members if m != "null"]
         nullable = len(non_null) != len(members)
@@ -150,6 +161,7 @@ class _Avro:
         names = ",".join(self._type(m, ns).data_type for m in non_null)
         return _Type(f"union<{names}>", None, nullable=nullable)
 
+    # Resolve a type name to a primitive or an earlier-defined named type, stopping recursion.
     def _named_or_primitive(self, name: str, ns: str | None) -> _Type:
         if name in _AVRO_PRIMITIVES:
             return _Type(name, _AVRO_PRIMITIVES[name])
@@ -169,6 +181,7 @@ class _Avro:
             return _Type(f"fixed:{simple}", f"BINARY({schema.get('size')})")
         return _Type(name)
 
+    # Describe a nested record as a field type that carries the record for further emission.
     @staticmethod
     def _record_type(record: SchemaRecord) -> _Type:
         return _Type(f"record:{record.name}", _row(record), nested=record)
@@ -180,6 +193,7 @@ _JSON_PRIMITIVES = {"string": "STRING", "integer": "BIGINT", "number": "DOUBLE",
 _JSON_FORMATS = {"date-time": "TIMESTAMP_LTZ(3)", "date": "DATE", "time": "TIME(3)"}
 
 
+# Entry point for JSON Schema, returning the top-level object or None for non-object schemas.
 def parse_json_schema(schema, default_name: str = "") -> SchemaRecord | None:
     """The top-level object of a JSON Schema (already decoded), or None if it is not an object schema."""
     if not (isinstance(schema, dict) and (schema.get("type") == "object" or "properties" in schema)):
@@ -188,10 +202,12 @@ def parse_json_schema(schema, default_name: str = "") -> SchemaRecord | None:
 
 
 class _Json:
+    # Keep the root document for $ref lookups and a stack to stop recursive references.
     def __init__(self, root: dict) -> None:
         self.root = root
         self.expanding: list[str] = []  # $refs being parsed, to stop recursive schemas
 
+    # Parse an object schema into a record, treating properties not listed as required as nullable.
     def record(self, obj: dict, name: str) -> SchemaRecord:
         required = set(obj.get("required", []))
         fields = []
@@ -202,12 +218,14 @@ class _Json:
                                       prop.get("description", ""), t.logical_type, t.nested, t.container))
         return SchemaRecord(name, obj.get("description", ""), None, fields)
 
+    # Resolve a local $ref to its definition so referenced objects get expanded.
     def _resolve(self, ref: str) -> dict | None:
         node = self.root
         for part in ref.removeprefix("#/").split("/"):
             node = node.get(part) if isinstance(node, dict) else None
         return node if isinstance(node, dict) and ref.startswith("#/") else None
 
+    # Resolve any JSON Schema property into the neutral type, expanding $ref, arrays and objects.
     def _type(self, prop: dict, hint: str) -> _Type:
         ref = prop.get("$ref")
         if ref:
@@ -247,6 +265,7 @@ class _Json:
             return _Type(kind, _JSON_FORMATS.get(fmt, _JSON_PRIMITIVES[kind]), logical_type=fmt)
         return _Type(str(kind))
 
+    # Reduce oneOf/anyOf to a nullable single type, or an untyped choice when several remain.
     def _choice(self, members, hint: str) -> _Type:
         members = [m for m in members if isinstance(m, dict)]
         non_null = [m for m in members if m.get("type") != "null"]
@@ -293,6 +312,7 @@ _PROTO_WELL_KNOWN = {
 }
 
 
+# Entry point for Protobuf schemas, returning the root message or None when none is found.
 def parse_protobuf(proto_text: str, default_name: str = "") -> SchemaRecord | None:
     """The root record of a Protobuf schema (.proto text), or None if no message is found."""
     if not isinstance(proto_text, str) or not proto_text.strip():
@@ -301,6 +321,7 @@ def parse_protobuf(proto_text: str, default_name: str = "") -> SchemaRecord | No
 
 
 class _Protobuf:
+    # Index the proto text's package, messages and enums once so fields can be resolved by name.
     def __init__(self, text: str) -> None:
         self.raw = text
         self.namespace: str | None = None
@@ -309,11 +330,13 @@ class _Protobuf:
         self.expanding: list[str] = []
         self._parse()
 
+    # Read the package name and collect all message and enum blocks from the proto text.
     def _parse(self) -> None:
         if m := re.search(r"^\s*package\s+([a-zA-Z0-9_.]+)\s*;", self.raw, re.MULTILINE):
             self.namespace = m.group(1)
         self._extract_blocks(self.raw, prefix="")
 
+    # Scan proto text for messages and enums with their leading comments, recursing into nested ones.
     def _extract_blocks(self, text: str, prefix: str) -> None:
         i = 0
         n = len(text)
@@ -391,6 +414,7 @@ class _Protobuf:
             semicolon = text.find(";", i)
             i = semicolon + 1 if semicolon != -1 else i + 1
 
+    # Choose the message that represents the subject, preferring one matching the topic name.
     def root_record(self, default_name: str = "") -> SchemaRecord | None:
         if not self.messages:
             return None
@@ -409,6 +433,7 @@ class _Protobuf:
                     break
         return self.record(chosen)
 
+    # Parse one message into a record, guarding against recursive message types.
     def record(self, msg_info: dict) -> SchemaRecord:
         name = msg_info["name"]
         full_name = msg_info["full_name"]
@@ -417,6 +442,7 @@ class _Protobuf:
         self.expanding.pop()
         return SchemaRecord(name, msg_info.get("doc", ""), self.namespace, fields)
 
+    # Read a message body's field lines, with their comments, into neutral SchemaFields.
     def _parse_fields(self, body: str) -> list[SchemaField]:
         fields: list[SchemaField] = []
         clean_body = self._strip_nested_blocks(body)
@@ -478,6 +504,7 @@ class _Protobuf:
 
         return fields
 
+    # Remove nested messages and enums, and flatten oneofs, so only the message's own fields remain.
     def _strip_nested_blocks(self, body: str) -> str:
         out = []
         i = 0
@@ -518,6 +545,7 @@ class _Protobuf:
             i += 1
         return "".join(out)
 
+    # Resolve a proto type name to primitive, well-known, enum or message and its Flink type.
     def _type(self, type_name: str) -> _Type:
         clean_name = type_name.lstrip(".")
         simple_name = clean_name.rsplit(".", 1)[-1]

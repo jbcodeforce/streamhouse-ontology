@@ -14,7 +14,7 @@ import typer
 
 from streamhouse_ontology.cli.common import configure_logging, fail, open_database, resolve_db_url
 from streamhouse_ontology.enrichment.llm import LLMConfigError, config_from_env, make_llm
-from streamhouse_ontology.enrichment.models import Suggestion, fingerprint
+from streamhouse_ontology.enrichment.models import Suggestion, fingerprint, without_known_text
 from streamhouse_ontology.enrichment.orchestrator import EnrichmentOrchestrator
 from streamhouse_ontology.enrichment.review import InteractiveReviewer, describe_suggestion
 from streamhouse_ontology.storage.queries import StorageLayer
@@ -24,6 +24,7 @@ CATEGORIES = ("joins", "synonyms", "metrics")
 app = typer.Typer(help="Draft enrichments for the stored ontology with an LLM and review them.", add_completion=False)
 
 
+# Let an LLM draft joins, synonyms and metrics for the stored ontology, with a human approving each one.
 @app.command()
 def enrich(
     db_url: str | None = typer.Option(None, "--db-url", help="postgresql:// URL (default: $ONTOLOGY_DB_URL, then $DATABASE_URL)."),
@@ -64,8 +65,10 @@ def enrich(
         typer.echo("asking the model (this can take a while)...", err=True)
         orchestrator = EnrichmentOrchestrator(make_llm(config), store, min_confidence)
         drafts = orchestrator.draft_enrichments(ontology, only=set(only) if only else None)
-        approved_before = {(s.entity_id, s.type, fingerprint(s)) for s in store.query_enrichments()}
-        drafts = {k: [s for s in group if (s.entity_id, s.type, fingerprint(s)) not in approved_before]
+        approved_before = store.query_enrichments()
+        known = {(s.entity_id, s.type, fingerprint(s)) for s in approved_before if s.type != "synonym"}
+        drafts = {k: [d for s in group if (d := without_known_text(s, approved_before)) is not None
+                      and (d.entity_id, d.type, fingerprint(d)) not in known]
                   for k, group in drafts.items()}
 
         if dry_run:
@@ -83,6 +86,7 @@ def enrich(
         conn.close()
 
 
+# Show draft suggestions as text or JSON for --dry-run, so they can be inspected without storing anything.
 def _print_drafts(drafts: dict[str, list[Suggestion]], warnings: list[str], as_json: bool) -> None:
     if as_json:
         typer.echo(json.dumps({"suggestions": {k: [s.to_dict() for s in group] for k, group in drafts.items()},
@@ -104,6 +108,7 @@ def _print_drafts(drafts: dict[str, list[Suggestion]], warnings: list[str], as_j
         typer.echo(f"  {warning}")
 
 
+# Console-script entry point so `streamhouse-enrich` runs the Typer app.
 def main() -> None:
     app()
 

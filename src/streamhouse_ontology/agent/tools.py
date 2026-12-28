@@ -21,10 +21,12 @@ _SWAPPED_SIDES = {"left": "right", "right": "left"}
 _LAYER_BOOST = {"gold": 0.06, "silver": 0.03, None: 0.02, "bronze": 0.0}
 
 
+# Backtick-quote SQL identifiers safely so generated Flink DDL and FROM clauses handle reserved names.
 def _quote(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
+# Normalize and single-quote text for Flink SQL COMMENT clauses in generated DDL.
 def _comment(text: str) -> str:
     return "'" + " ".join(text.split()).replace("'", "''") + "'"
 
@@ -36,6 +38,7 @@ class AgentTools:
     validate_flink_sql (without it validation is offline only).
     """
 
+    # Wire storage, optional semantic search, and optional cluster explain hooks for agent tool calls.
     def __init__(self, store: StorageLayer, embedding: EmbeddingPipeline | None = None,
                  explain: Callable[[str], list[str]] | None = None):
         self.store = store
@@ -44,11 +47,13 @@ class AgentTools:
 
     # --- concepts -------------------------------------------------------------------------
 
+    # Expose sorted concept names so the agent can discover available tables or columns.
     def list_concepts(self, include_fields: bool = False) -> list[str]:
         """Names of the tables in the ontology (sorted); with include_fields also column names."""
         entities = self.store.query_all_entities(None if include_fields else "EntityType")
         return sorted({e.name for e in entities}, key=lambda n: (n.lower(), n))
 
+    # Give the agent full table or column context for a term, preferring curated layers and offering hints.
     def describe_concept(self, name: str) -> dict:
         """Describe a table (columns with Flink types, primary key, event-time column, watermark, changelog
         mode, topic, joins with other tables, upstream and downstream tables) or, for a column name, list
@@ -66,6 +71,7 @@ class AgentTools:
             return self._describe_column(name, matches)
         return self._not_found(name)
 
+    # Assemble table metadata, columns, joins, lineage, and preferred curated alternatives for the agent.
     def _describe_table(self, table: Entity, siblings: list[Entity], term: str) -> dict:
         relationships = self.store.query_relationships(table.id)
         metadata = self.store.query_all_flink_metadata()
@@ -118,6 +124,7 @@ class AgentTools:
                     "reason": "a more curated table with the same business meaning; prefer it for business questions"}
         return result
 
+    # Return matching columns with their parent tables and Flink types when a concept is a field name.
     def _describe_column(self, name: str, columns: list[Entity]) -> dict:
         matches = []
         for column in columns:
@@ -129,17 +136,20 @@ class AgentTools:
                             "flink_type": edge.metadata.get("flink_type") if edge else None})
         return {"found": True, "kind": "column", "name": name, "matches": matches}
 
+    # Find the owning table entity for a column via its incoming has_field relationship.
     def _parent_table(self, column: Entity) -> Entity | None:
         for r in self.store.query_relationships(column.id):
             if r.type == "has_field" and r.target_entity_id == column.id:
                 return self.store.query_entities_by_ids([r.source_entity_id]).get(r.source_entity_id)
         return None
 
+    # Return a non-failing miss payload with close name suggestions so the agent can self-correct.
     def _not_found(self, name: str) -> dict:
         names = {e.name.lower(): e.name for e in self.store.query_all_entities()}
         close = difflib.get_close_matches(name.lower(), list(names), n=5, cutoff=0.6)
         return {"found": False, "name": name, "did_you_mean": [names[c] for c in close]}
 
+    # Resolve a business term or exact table name to the most curated matching table and its layer siblings.
     def _resolve_table(self, term: str) -> tuple[Entity, list[Entity]] | None:
         """The table a name or business term stands for, and the other tables with the same business meaning
         (most curated first). An exact table name on the cluster is honoured; any other term resolves to the
@@ -148,6 +158,7 @@ class AgentTools:
         metadata = self.store.query_all_flink_metadata()
         needle = term.strip().lower()
 
+        # Rank table candidates with gold/silver layers ahead of bronze and break ties deterministically by id.
         def curated_first(candidates):
             return sorted(candidates, key=lambda t: (-layer_rank(layer_of(t)), t.id))
 
@@ -162,16 +173,19 @@ class AgentTools:
         siblings = curated_first(t for t in tables if t.id != chosen.id and base_name(t.name) == base_name(chosen.name))
         return chosen, siblings
 
+    # Resolve a name to its single best table entity or None when missing.
     def _table(self, name: str) -> Entity | None:
         resolved = self._resolve_table(name)
         return resolved[0] if resolved else None
 
+    # Look up the physical cluster table name used in Flink SQL for an entity.
     def _physical(self, table: Entity) -> str:
         """The name of the table on the cluster."""
         return physical_name(table, self.store.query_flink_metadata(table.id))
 
     # --- joins ----------------------------------------------------------------------------
 
+    # Compute the shortest join path between two tables and emit a safe FROM clause when temporal rules hold.
     def find_join_path(self, table_a: str, table_b: str) -> dict:
         """Shortest chain of known joins between two tables, with the key columns of every hop and a ready
         FROM clause. Joins are followed in either direction. Temporal joins (FOR SYSTEM_TIME AS OF) are only
@@ -210,6 +224,7 @@ class AgentTools:
                 "problems": problems,
                 "from_clause": None if problems else self._from_clause(hops, metadata, entities, path)}
 
+    # Orient a join edge in traversal order and validate temporal join requirements on both sides.
     def _hop(self, u: str, v: str, between: list[Relationship], entities: dict[str, Entity],
              metadata: dict[str, FlinkMetadata | None]) -> dict:
         chosen, alternatives = between[0], between[1:]
@@ -241,6 +256,7 @@ class AgentTools:
                               "temporal": bool(r.metadata.get("temporal"))} for r in alternatives],
         }
 
+    # Render validated join hops into a Flink SQL FROM clause with AS OF temporal clauses where needed.
     @staticmethod
     def _from_clause(hops: list[dict], metadata, entities, path: list[str]) -> str:
         lines = [f"FROM {_quote(hops[0]['from'])}"]
@@ -256,6 +272,7 @@ class AgentTools:
 
     # --- search ---------------------------------------------------------------------------
 
+    # Find conceptually similar tables and columns via embeddings while boosting more curated layers.
     def search_semantic(self, query: str, limit: int = 5) -> list[dict]:
         """Concepts whose name and description are closest in meaning to the query, best first. Each hit has
         id, name, type (EntityType = table, ValueType = column), score (cosine similarity, 1.0 = identical),
@@ -281,6 +298,7 @@ class AgentTools:
 
     # --- DDL ------------------------------------------------------------------------------
 
+    # Reconstruct a Flink CREATE TABLE DDL statement from stored ontology columns and metadata.
     def get_table_ddl(self, entity_name: str) -> dict:
         """Flink CREATE TABLE statement rebuilt from the ontology (columns and types in declaration order,
         primary key, watermark, changelog mode, comments). Returns {"found", "ddl", "warnings"}; a column whose
@@ -328,6 +346,7 @@ class AgentTools:
 
     # --- validation -----------------------------------------------------------------------
 
+    # Validate agent-authored Flink SQL against syntax, stored ontology rules, and optional cluster explain.
     def validate_flink_sql(self, sql: str) -> dict:
         """Check Flink SQL before running it: syntax (offline), then names, columns and joins against the
         ontology, and temporal joins on tables without event time (an error). Returns {"valid", "errors",

@@ -33,6 +33,7 @@ _STRINGS = {"STRING", "VARCHAR", "CHAR"}
 _OPAQUE = ("ROW<", "ARRAY<", "MAP<", "MULTISET<", "BYTES", "BINARY", "VARBINARY", "RAW")
 
 
+# Map Flink SQL types onto Ossie's logical types so exported fields carry usable datatypes.
 def ossie_data_type(flink_type: str | None) -> OssieDataType | None:
     """The Ossie logical type of a Flink SQL type; None when the type is unknown."""
     if not flink_type:
@@ -56,18 +57,22 @@ def ossie_data_type(flink_type: str | None) -> OssieDataType | None:
     return {"BOOLEAN": OssieDataType.BOOLEAN, "DATE": OssieDataType.DATE, "TIME": OssieDataType.TIME}.get(base, OssieDataType.OPAQUE)
 
 
+# Quote column names only when needed so exported field expressions are valid SQL.
 def _sql(name: str) -> str:
     return name if re.fullmatch(r"[A-Za-z_]\w*", name) else "`" + name.replace("`", "``") + "`"
 
 
+# Wrap synonyms as Ossie AI context, de-duplicated, so agents can match business wording.
 def _synonyms(names: Sequence[str]):
     return OssieAIContextObject(synonyms=tuple(dict.fromkeys(names))) if names else None
 
 
+# Package streaming-specific facts under the STREAMHOUSE vendor extension that Ossie has no field for.
 def _extension(**data) -> list[OssieNonportableExtension]:
     return [OssieNonportableExtension(vendor_name=VENDOR, data=data)]
 
 
+# Publish the ontology and approved enrichments as an Ossie document other semantic-layer tools can read.
 def to_ossie_document(ontology: Ontology, enrichments: Sequence[Suggestion] = (), name: str = "streamhouse") -> OssieDocument:
     """The ontology (tables with columns, joins, Flink metadata) plus approved enrichments as an OssieDocument."""
     index = OntologyIndex(ontology)

@@ -28,6 +28,7 @@ class SchemaRegistryError(RuntimeError):
     """The registry could not be reached or returned something unusable for a subject."""
 
 
+# Link a registry subject to its Kafka topic and Flink table by stripping the key/value suffix.
 def subject_topic(subject: str) -> str:
     """The topic a TopicNameStrategy subject belongs to: `orders-value` -> `orders`."""
     for suffix in SUBJECT_SUFFIXES:
@@ -37,12 +38,14 @@ def subject_topic(subject: str) -> str:
 
 
 class SchemaRegistryExtractor:
+    # Capture the registry endpoint, optional basic-auth credentials and request timeout.
     def __init__(self, registry_url: str, api_key: str | None = None, api_secret: str | None = None,
                  timeout: float = 10):
         self.url = registry_url.rstrip("/")
         self.auth = (api_key, api_secret) if api_key and api_secret else None
         self.timeout = timeout
 
+    # Turn a subject's latest schema into entities and edges, skipping unsupported or non-record schemas.
     def extract(self, subject: str) -> tuple[list[Entity], list[Relationship]]:
         """Entities and relationships for the latest schema version of one subject.
 
@@ -77,6 +80,7 @@ class SchemaRegistryExtractor:
         self._emit(record, f"schema_registry:{subject}", "", entities, relationships)
         return entities, relationships
 
+    # Fetch the latest schema version, mapping every failure to a clear SchemaRegistryError.
     def _fetch(self, subject: str) -> dict:
         url = f"{self.url}/subjects/{quote(subject, safe='')}/versions/latest"
         try:
@@ -99,6 +103,7 @@ class SchemaRegistryExtractor:
             raise SchemaRegistryError(f"unexpected Schema Registry response for subject '{subject}'")
         return body
 
+    # Emit a record, its fields and nested records with ids that encode the subject and field path.
     def _emit(self, record: SchemaRecord, record_id: str, path: str, entities: list, relationships: list) -> None:
         """Add a record, its fields and (recursively) the records nested in them."""
         record_iri = f"{record.namespace}.{record.name}" if record.namespace else record.name

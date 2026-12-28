@@ -19,6 +19,7 @@ from streamhouse_ontology.storage import db
 DEFAULT_LOG_FILE = "streamhouse-ontology.log"
 
 
+# Give every command the same quiet stderr plus durable file logging so runs can be audited afterwards.
 def configure_logging(verbose: bool, log_file: Path | None = None) -> None:
     """Send warnings to stderr (-v adds info/debug) and append everything from INFO up (DEBUG with -v) to a file.
 
@@ -26,7 +27,7 @@ def configure_logging(verbose: bool, log_file: Path | None = None) -> None:
     the command goes on with stderr logging only."""
     stderr = logging.StreamHandler()
     stderr.setLevel(logging.DEBUG if verbose else logging.WARNING)
-    stderr.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    stderr.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     handlers: list[logging.Handler] = [stderr]
 
     path = log_file or Path(os.environ.get("STREAMHOUSE_LOG_FILE", DEFAULT_LOG_FILE))
@@ -45,17 +46,20 @@ def configure_logging(verbose: bool, log_file: Path | None = None) -> None:
     logging.getLogger("agno").setLevel(logging.DEBUG if verbose else logging.CRITICAL)
 
 
+# Give every command one clean error exit path instead of tracebacks.
 def fail(message: str) -> NoReturn:
     """Print `error: <message>` to stderr and exit with status 1."""
     typer.echo(f"error: {message}", err=True)
     raise typer.Exit(1)
 
 
+# Let commands pick up database and registry settings from a .env file without hard-coding them.
 def load_env(env_file: Path | None) -> None:
     """Load variables from `env_file`, or from a .env file found from the working directory upward."""
     load_dotenv(env_file or find_dotenv(usecwd=True))
 
 
+# Turn --flink-sql files and directories into one script for the Flink extractor.
 def read_sql_files(paths: list[Path]) -> str:
     """The text of the given .sql files, and of every *.sql under the given directories, as one script."""
     files = [f for p in paths for f in (sorted(p.rglob("*.sql")) if p.is_dir() else [p])]
@@ -64,6 +68,7 @@ def read_sql_files(paths: list[Path]) -> str:
     return "\n;\n".join(f.read_text() for f in files)
 
 
+# Build the Schema Registry client from flags and environment so credentials never live in code.
 def registry_extractor(url: str | None, env_file: Path | None) -> SchemaRegistryExtractor:
     """A Schema Registry client from --url / $SCHEMA_REGISTRY_URL and $SCHEMA_REGISTRY_API_KEY/SECRET."""
     load_env(env_file)
@@ -75,6 +80,7 @@ def registry_extractor(url: str | None, env_file: Path | None) -> SchemaRegistry
     )
 
 
+# Pull every requested subject from the registry and stop cleanly on the first failure.
 def extract_subjects(extractor: SchemaRegistryExtractor, subjects: list[str]) -> tuple[list[Entity], list[Relationship]]:
     """Extract every subject, stopping with a clean error at the first registry failure."""
     entities: list[Entity] = []
@@ -89,6 +95,7 @@ def extract_subjects(extractor: SchemaRegistryExtractor, subjects: list[str]) ->
     return entities, relationships
 
 
+# Choose the ontology database without reading .env files, so agents cannot hit another database by accident.
 def db_url_from_env(db_url: str | None) -> str | None:
     """The ontology database URL: the argument, else $ONTOLOGY_DB_URL, else $DATABASE_URL; no .env file is read.
 
@@ -97,6 +104,7 @@ def db_url_from_env(db_url: str | None) -> str | None:
     return db_url or os.environ.get("ONTOLOGY_DB_URL") or os.environ.get("DATABASE_URL")
 
 
+# Find the ontology database URL for build-time commands, failing early with a clear message.
 def resolve_db_url(db_url: str | None, env_file: Path | None) -> str:
     """The database URL from --db-url, $ONTOLOGY_DB_URL or $DATABASE_URL (also read from an env file)."""
     load_env(env_file)
@@ -106,6 +114,7 @@ def resolve_db_url(db_url: str | None, env_file: Path | None) -> str:
     return url
 
 
+# Connect to the ontology database without leaking a password-bearing URL in error output.
 def open_database(url: str) -> psycopg.Connection:
     """Connect, or stop with a clean error that does not echo the URL (it may contain a password)."""
     try:
@@ -114,6 +123,7 @@ def open_database(url: str) -> psycopg.Connection:
         fail(f"cannot connect to the database: {str(exc).strip().splitlines()[0]}")
 
 
+# Serialize extraction results as JSON so builds can be inspected, diffed or saved to a file.
 def flink_to_json(entities: list[Entity], relationships: list[Relationship],
                   metadata: dict[str, FlinkMetadata]) -> str:
     """Serialize Flink extraction results as {"entities", "relationships", "flink_metadata": {entity_id: {...}}}."""

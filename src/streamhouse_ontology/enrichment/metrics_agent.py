@@ -29,10 +29,12 @@ class MetricsAgent:
     """A metric is kept only if its definition parses as a single aggregate expression (no subqueries) over
     columns of the table; unknown dimensions are removed from it."""
 
+    # Configure the metrics agent with its LLM and the minimum confidence to keep.
     def __init__(self, llm: StructuredLLM, min_confidence: float = 0.0):
         self.llm = llm
         self.min_confidence = min_confidence
 
+    # Ask the LLM for business metrics per table and return the validated ones as suggestions.
     def propose_metrics(self, ontology: Ontology) -> AgentResult:
         result = AgentResult()
         for table in OntologyIndex(ontology).with_columns():
@@ -41,9 +43,14 @@ class MetricsAgent:
             except LLMError as exc:
                 result.warnings.append(f"metrics: LLM call for table '{table.name}' failed: {exc}")
                 continue
+            except KeyboardInterrupt:
+                result.interrupted = True
+                result.warnings.append("metrics: interrupted; keeping what was proposed so far")
+                break
             self._accept(result, table, answer.metrics)
         return result
 
+    # Drop invalid, duplicate or low-confidence metrics and unknown dimensions before human review.
     def _accept(self, result: AgentResult, table: Table, proposals: list[MetricProposal]) -> None:
         scored = [(clean_confidence(p.confidence), p) for p in proposals]
         scored = [(c, p) for c, p in scored if c is not None and c >= self.min_confidence]
@@ -75,6 +82,7 @@ class MetricsAgent:
                 reasoning=p.reasoning.strip(), confidence=confidence))
 
 
+# Guarantee a suggested metric is a single aggregate over real columns, so it is safe to use in SQL.
 def metric_problem(table: Table, definition: str) -> str | None:
     """Why the definition cannot be a metric over this table, or None if it can."""
     statements = split_statements(f"SELECT {definition}")

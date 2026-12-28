@@ -31,11 +31,13 @@ class JoinsAgent:
     new, and it must not close a cycle with the known and already accepted joins (a cycle would give agents a
     join path that loops)."""
 
+    # Configure the join agent with its LLM, confidence floor and prompt size budget.
     def __init__(self, llm: StructuredLLM, min_confidence: float = 0.0, max_prompt_chars: int = 20000):
         self.llm = llm
         self.min_confidence = min_confidence
         self.max_prompt_chars = max_prompt_chars
 
+    # Ask the LLM for joins between tables and return only the validated ones as suggestions.
     def infer_joins(self, ontology: Ontology) -> AgentResult:
         index = OntologyIndex(ontology)
         result = AgentResult()
@@ -57,10 +59,15 @@ class JoinsAgent:
                 proposals += self.llm.ask(prompt, JoinProposals).joins
             except LLMError as exc:
                 result.warnings.append(f"joins: LLM call failed: {exc}")
+            except KeyboardInterrupt:
+                result.interrupted = True
+                result.warnings.append("joins: interrupted; keeping what was proposed so far")
+                break
 
         self._accept(proposals, index, result)
         return result
 
+    # Split the tables so each prompt stays within the model's context budget.
     def _batches(self, tables: list[Table]) -> list[list[Table]]:
         """Consecutive groups of tables whose rendering fits max_prompt_chars (a group has at least one table)."""
         batches, current, size = [], [], 0
@@ -73,6 +80,7 @@ class JoinsAgent:
             size += length
         return batches + [current]
 
+    # Keep only join proposals that are real, new and acyclic, so unsafe LLM output never reaches review.
     def _accept(self, proposals: list[JoinProposal], index: OntologyIndex, result: AgentResult) -> None:
         adjacent = index.adjacency()
         seen: set[frozenset] = set()

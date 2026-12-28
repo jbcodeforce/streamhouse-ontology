@@ -38,11 +38,13 @@ class DbtExtractor(ExtractorBase):
     file/entry is skipped, and a warning is logged.
     """
 
+    # Pin the project root and IRI base so every dbt entity gets a stable id and IRI.
     def __init__(self, dbt_project_path: str):
         self.root = Path(dbt_project_path)
         self._docs: dict[Path, object] = {}
         self._iri_base = f"dbt:{self._project_name()}"
 
+    # Turn a dbt project's YAML and SQL into entities, has_field, references and joins_to edges.
     def extract(self) -> tuple[list[Entity], list[Relationship]]:
         entities: list[Entity] = []
         relationships: list[Relationship] = []
@@ -71,6 +73,7 @@ class DbtExtractor(ExtractorBase):
                  self.root, len(entities), len(relationships), len(sql_files), model_paths)
         return entities, relationships
 
+    # Surface streaming semantics (topic, key, watermark, changelog) that the ontology keeps per table.
     def extract_metadata(self) -> dict[str, FlinkMetadata]:
         """Streaming semantics declared in the project, keyed by entity id, one entry per model and source table.
 
@@ -109,6 +112,7 @@ class DbtExtractor(ExtractorBase):
                 watermark_strategy=strategy, changelog_mode=modes.get(name) or "append", topic_name=name)
         return metadata
 
+    # Find the declared key so downstream Flink metadata knows how rows are identified.
     @staticmethod
     def _primary_key(model: dict) -> list[str]:
         """Primary key columns from a model-level `primary_key` constraint, else from the columns' own."""
@@ -127,6 +131,7 @@ class DbtExtractor(ExtractorBase):
                 key.append(column["name"])
         return key
 
+    # Recover the event-time column and strategy that dbt can only express as a custom constraint.
     @staticmethod
     def _watermark(model: dict) -> tuple[str, str] | None:
         """(event time column, strategy) from the model's `WATERMARK FOR ... AS ...` custom constraint."""
@@ -140,6 +145,7 @@ class DbtExtractor(ExtractorBase):
 
     # --- project layout -------------------------------------------------------------------
 
+    # Name the IRI namespace after the dbt project so entities from different projects do not collide.
     def _project_name(self) -> str:
         """`name` from dbt_project.yml, falling back to the directory name."""
         project_file = self.root / "dbt_project.yml"
@@ -150,6 +156,7 @@ class DbtExtractor(ExtractorBase):
         name = project.get("name") if isinstance(project, dict) else None
         return name if isinstance(name, str) and name else self.root.name
 
+    # Locate where models live, failing early when the directory is not a dbt project.
     def _model_paths(self) -> list[str]:
         """Model directories from dbt_project.yml (`model-paths`, default ["models"])."""
         project_file = self.root / "dbt_project.yml"
@@ -159,11 +166,13 @@ class DbtExtractor(ExtractorBase):
         paths = project.get("model-paths", DEFAULT_MODEL_PATHS) if isinstance(project, dict) else None
         return paths if isinstance(paths, list) else DEFAULT_MODEL_PATHS
 
+    # List model files deterministically so repeated runs produce identical ontologies.
     def _files(self, model_paths: list[str], patterns: tuple[str, ...]) -> list[Path]:
         """Files matching the patterns under the model paths, sorted for deterministic output."""
         found = {p for rel in model_paths for pat in patterns for p in (self.root / rel).rglob(pat)}
         return sorted(found)
 
+    # Parse each YAML once and tolerate common dbt description quirks instead of aborting extraction.
     def _load(self, path: Path):
         """The parsed YAML document of a file, or None when unparseable; each file is read and warned about once.
 
@@ -183,6 +192,7 @@ class DbtExtractor(ExtractorBase):
             self._docs[path] = doc
         return self._docs[path]
 
+    # Give callers a safe list of models or sources even when a file is empty or invalid.
     def _entries(self, path: Path, key: str) -> list:
         """The list under `key` in one YAML file, or [] when absent or the file is unparseable."""
         doc = self._load(path)
@@ -191,6 +201,7 @@ class DbtExtractor(ExtractorBase):
 
     # --- YAML -> entities -----------------------------------------------------------------
 
+    # Register each declared source table as an entity so models that read it can link to it.
     def _add_source(self, source, yml: Path, entities, relationships, seen: set[str]) -> None:
         source_name = source.get("name") if isinstance(source, dict) else None
         if not isinstance(source_name, str) or not source_name:
@@ -207,6 +218,7 @@ class DbtExtractor(ExtractorBase):
             else:
                 log.warning("skipping table entry without a name in source %s (%s)", source_name, yml)
 
+    # Emit one table entity and its column entities, skipping unnamed or duplicate entries with a warning.
     def _add_table(self, node, node_id: str, label: str, yml: Path, entities, relationships,
                    seen: set[str], iri_path: str | None = None) -> None:
         """Add one model or source table (an EntityType) and its columns (ValueTypes)."""
@@ -245,6 +257,7 @@ class DbtExtractor(ExtractorBase):
                              target_entity_id=col_id, type="has_field")
             )
 
+    # Normalise optional YAML descriptions so entities can still be embedded by name when empty.
     @staticmethod
     def _description(node: dict) -> str:
         value = node.get("description")
@@ -252,6 +265,7 @@ class DbtExtractor(ExtractorBase):
 
     # --- SQL -> lineage and joins ---------------------------------------------------------
 
+    # Derive lineage and join edges from a model's SQL, which the YAML does not describe.
     def _sql_relationships(self, model: str, sql_file: Path, resolver: "_Resolver") -> list[Relationship]:
         """`references` edges to every upstream table and `joins_to` edges for equi-joins of one model."""
         try:
@@ -280,6 +294,7 @@ class DbtExtractor(ExtractorBase):
         return list(relationships.values())
 
 
+# Rescue YAML files whose unquoted descriptions contain ': ' so their entities are not lost.
 def _quote_plain_descriptions(text: str) -> str:
     """Double-quote every plain (unquoted, not `|`/`>`) `description:` value, joining its continuation lines.
 
@@ -302,6 +317,7 @@ def _quote_plain_descriptions(text: str) -> str:
     return "\n".join(out)
 
 
+# Locate a config() block precisely so it can be removed or read despite nested parentheses and quotes.
 def _config_span(sql: str, begin: int = 0) -> tuple[int, int, int] | None:
     """(start of `{{ config(`, start of its arguments, end of `) }}`) for the first config block, or None.
 
@@ -326,6 +342,7 @@ def _config_span(sql: str, begin: int = 0) -> tuple[int, int, int] | None:
     return start.start(), start.end(), end.end() if end else i
 
 
+# Drop dbt config() blocks so the remaining SQL can be parsed for lineage.
 def _strip_config(sql: str) -> str:
     """Remove `{{ config(...) }}` blocks."""
     while (span := _config_span(sql)):
@@ -333,6 +350,7 @@ def _strip_config(sql: str) -> str:
     return sql
 
 
+# Read the changelog mode a model declares in config() for the Flink metadata.
 def _config_changelog_mode(sql: str) -> str | None:
     """The `changelog.mode` set in the `with` option of the model's config(), lower-cased, or None."""
     span = _config_span(sql)
@@ -340,6 +358,7 @@ def _config_changelog_mode(sql: str) -> str | None:
     return match.group(1).lower() if match else None
 
 
+# Turn dbt Jinja into plain SQL with ref/source placeholders so sqlglot can extract lineage.
 def _render_jinja(sql: str) -> str:
     """Make dbt SQL parseable: ref()/source() become quoted placeholders, other Jinja is dropped.
 
@@ -356,6 +375,7 @@ def _render_jinja(sql: str) -> str:
 class _Resolver:
     """Maps table names found in SQL (placeholders or bare names) to entity ids."""
 
+    # Index known entities by id and lower-cased name so SQL table names can be mapped to them.
     def __init__(self, entities: list[Entity]):
         self.ids = {e.id for e in entities if e.type == "EntityType"}
         self.by_name: dict[str, str] = {}
@@ -363,6 +383,7 @@ class _Resolver:
         for e in sorted((e for e in entities if e.type == "EntityType"), key=lambda e: e.id.startswith("dbt:source:")):
             self.by_name.setdefault(e.name.lower(), e.id)
 
+    # Map a table name or ref/source placeholder from SQL to an entity id, warning on unknown targets.
     def resolve(self, table: str, model: str) -> str | None:
         if table.startswith("ref:"):
             entity_id = f"dbt:{table[4:]}"

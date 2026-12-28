@@ -43,6 +43,7 @@ class EmbeddingConfig:
     dim: int = DEFAULT_EMBEDDING_DIM
 
 
+# Load required embedding endpoint settings from environment variables with explicit argument overrides.
 def embedding_config_from_env(environ: Mapping[str, str] | None = None, url: str | None = None,
                               model: str | None = None, dim: int | None = None) -> EmbeddingConfig:
     """Embedding settings from EMBEDDING_URL / EMBEDDING_MODEL / EMBEDDING_API_KEY / EMBEDDING_DIM; arguments override."""
@@ -60,10 +61,12 @@ def embedding_config_from_env(environ: Mapping[str, str] | None = None, url: str
 class OpenAIEncoder:
     """Calls the /embeddings endpoint, in batches, and returns the vectors in input order."""
 
+    # Configure the OpenAI-compatible embeddings client and batch size for encoding requests.
     def __init__(self, config: EmbeddingConfig, client: OpenAI | None = None, batch_size: int = BATCH_SIZE):
         self.config, self.batch_size = config, batch_size
         self._client = client or OpenAI(base_url=config.url, api_key=config.api_key, timeout=config.timeout, max_retries=1)
 
+    # Encode a list of texts in fixed-size batches to respect server limits and preserve input order.
     def __call__(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
@@ -73,6 +76,7 @@ class OpenAIEncoder:
             vectors.extend(self._embed_batch(batch))
         return vectors
 
+    # Send one batch to the embeddings endpoint and translate transport or HTTP errors into EmbeddingError.
     def _embed_batch(self, batch: list[str]) -> list[list[float]]:
         try:
             response = self._client.embeddings.create(model=self.config.model, input=batch)
@@ -87,12 +91,14 @@ class OpenAIEncoder:
         return [list(item.embedding) for item in sorted(response.data, key=lambda item: item.index)]
 
 
+# Split technical identifiers into space-separated words so embeddings capture semantic meaning.
 def _words(name: str) -> str:
     """Split snake_case, camelCase and acronym boundaries into words: `order_id` -> `order id`."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
     return " ".join(re.sub(r"[^A-Za-z0-9]+", " ", spaced).split()) or name
 
 
+# Build the canonical text representation for an entity from its normalized name and description.
 def embedding_text(entity: Entity) -> str:
     """The text that represents an entity: its words plus its description; the name alone when it has none."""
     description = entity.description.strip()
@@ -107,6 +113,7 @@ class EmbeddingPipeline:
     pipeline is created, before any work is done. `encoder` replaces the served model in unit tests.
     """
 
+    # Initialize the embedding pipeline and fail fast if required endpoint configuration is missing.
     def __init__(self, config: EmbeddingConfig | None = None, encoder: Encoder | None = None):
         if encoder is None:
             config = config or embedding_config_from_env()
@@ -117,10 +124,12 @@ class EmbeddingPipeline:
         self.model_name = config.model if config else "custom encoder"
         self._encoder = encoder
 
+    # Encode a single search query string into a vector for similarity lookup.
     def embed(self, query: str) -> list[float]:
         """Vector for a search query."""
         return self._encode([query])[0]
 
+    # Incrementally embed entities whose canonical text changed and persist their vectors in storage.
     def embed_and_store(self, entities: Sequence[Entity], storage: StorageLayer) -> int:
         """Embed entities and store the vectors; returns how many were (re)embedded.
 
@@ -140,6 +149,7 @@ class EmbeddingPipeline:
         log.info("embedded and stored %d vectors in %.1fs", len(todo), time.monotonic() - started)
         return len(todo)
 
+    # Invoke the encoder and validate that returned vectors match the expected count and dimension.
     def _encode(self, texts: list[str]) -> list[list[float]]:
         vectors = [[float(x) for x in v] for v in self._encoder(texts)]
         if len(vectors) != len(texts) or any(len(v) != self.dim for v in vectors):

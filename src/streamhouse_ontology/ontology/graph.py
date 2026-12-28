@@ -2,6 +2,7 @@
 from collections import deque
 
 
+# Answer reachability and join-path questions with the fewest-hops route, shared by builder, tools and agents.
 def shortest_path(adjacent: dict[str, list[str]], start: str, goal: str) -> list[str] | None:
     """Fewest-hops directed path from start to goal (ties go to the earlier neighbour), or None.
 

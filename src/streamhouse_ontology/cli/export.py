@@ -11,6 +11,7 @@ from streamhouse_ontology.storage.queries import StorageLayer
 app = typer.Typer(help="Export the stored ontology as an Apache Ossie document.", add_completion=False)
 
 
+# Publish the stored ontology and its approved enrichments as an Ossie document other tools can consume.
 @app.command()
 def export(
     db_url: str | None = typer.Option(None, "--db-url", help="postgresql:// URL (default: $ONTOLOGY_DB_URL, then $DATABASE_URL)."),
@@ -48,6 +49,7 @@ def export(
         typer.echo(text)
 
 
+# Console-script entry point so `streamhouse-export` runs the Typer app.
 def main() -> None:
     app()
 

@@ -32,6 +32,7 @@ from streamhouse_ontology.ontology.models import FlinkMetadata, Ontology
 _QUIET_COMMANDS = {"SET", "RESET", "SHOW", "DESCRIBE", "DESC", "USE", "EXPLAIN", "ADD", "LOAD", "UNLOAD"}
 
 
+# Run offline parse, ontology checks, and optional cluster explain to validate Flink SQL before execution.
 def validate_flink_sql(
     sql: str, ontology: Ontology | None = None, explain: Callable[[str], list[str]] | None = None
 ) -> dict:
@@ -65,11 +66,13 @@ def validate_flink_sql(
     return _result(errors, warnings, ontology is not None, cluster_checked)
 
 
+# Build the standard validation response payload summarizing pass status, diagnostics, and check stages.
 def _result(errors: list[str], warnings: list[str], ontology_checked: bool, cluster_checked: bool) -> dict:
     return {"valid": not errors, "errors": errors, "warnings": warnings,
             "checked": {"syntax": True, "ontology": ontology_checked, "cluster": cluster_checked}}
 
 
+# Parse one Flink statement into a sqlglot AST while translating parser errors or unsupported commands.
 def _parse(n: int, text: str, errors: list[str], warnings: list[str]) -> exp.Expression | None:
     try:
         statement = sqlglot.parse_one(strip_confluent_clauses(text), read=DEFAULT_DIALECT)
@@ -95,6 +98,7 @@ class _Known:
     tables with that business meaning, `better` a table to the more curated table (gold over staging over raw)
     that holds the same data."""
 
+    # Index ontology tables, columns, joins, layer preferences, and script-defined tables for fast lookup.
     def __init__(self, ontology: Ontology, defined: set[str], script_metadata: dict[str, FlinkMetadata]):
         by_id = {e.id: e for e in ontology.entities}
         tables = [e for e in ontology.entities if e.type == "EntityType"]
@@ -129,10 +133,12 @@ class _Known:
         for t in tables:  # an ontology name that is also another table's cluster name is just that table
             self.renamed.pop(physical[t.id].lower(), None)
 
+    # Check whether a table exists in the ontology or is defined earlier in the validated script.
     def knows(self, table: str) -> bool:
         return table in self.tables or table in self.defined
 
 
+# Audit parsed queries against ontology tables, curated alternatives, join keys, and column references.
 def _check_against_ontology(statements, sql: str, ontology: Ontology, errors: list[str], warnings: list[str]) -> None:
     defined = {name.lower() for _, s in statements if (name := _target(s))}
     script_entities, _, script_metadata = FlinkSqlExtractor().extract(sql)
@@ -167,6 +173,7 @@ def _check_against_ontology(statements, sql: str, ontology: Ontology, errors: li
         _check_columns(n, select, known, warnings)
 
 
+# Extract the table name created by a CREATE statement so later statements in the script recognize it.
 def _target(statement: exp.Expression) -> str | None:
     """The table a CREATE defines (an INSERT writes to an existing table, so it defines nothing)."""
     if not isinstance(statement, exp.Create):
@@ -176,6 +183,7 @@ def _target(statement: exp.Expression) -> str | None:
     return node.name if isinstance(node, exp.Table) and node.name else None
 
 
+# Enforce temporal join prerequisites as errors and flag unknown or mismatched join keys as warnings.
 def _check_join(n: int, join, known: _Known, errors: list[str], warnings: list[str]) -> None:
     left, right = join.left_table.lower(), join.right_table.lower()
     if join.temporal:
@@ -201,6 +209,7 @@ def _check_join(n: int, join, known: _Known, errors: list[str], warnings: list[s
             warnings.append(f"statement {n}: join {left} -> {right} uses {used} but the ontology knows {wanted}")
 
 
+# Traverse query scopes to warn when qualified column references do not exist on known ontology tables.
 def _check_columns(n: int, select: exp.Expression, known: _Known, warnings: list[str]) -> None:
     """Warn about alias.column references to a known table that does not have that column."""
     try:

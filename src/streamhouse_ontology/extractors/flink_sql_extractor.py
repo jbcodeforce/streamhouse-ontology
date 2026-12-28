@@ -50,22 +50,27 @@ class _Table:
 class _Script:
     """What one extract() call has collected so far."""
 
+    # Start empty accumulators for tables, edges and metadata gathered across a script's statements.
     def __init__(self) -> None:
         self.tables: dict[str, _Table] = {}  # keyed by lower-cased name, in first-seen order
         self.relationships: dict[str, Relationship] = {}  # keyed by id: repeats collapse, order is stable
         self.metadata: dict[str, FlinkMetadata] = {}
 
+    # Create a table on first sight, so referenced-only tables still become entities with a stable id.
     def table_id(self, name: str) -> str:
         """Register a table by name (if new) and return its entity id."""
         self.tables.setdefault(name.lower(), _Table(name))
         return f"flink:{name.lower()}"
 
+    # Fetch the table record by case-insensitive name for later updates by DDL handling.
     def table(self, name: str) -> _Table:
         return self.tables[name.lower()]
 
+    # Record an edge once by id so repeated statements do not duplicate relationships.
     def add(self, rel: Relationship) -> None:
         self.relationships.setdefault(rel.id, rel)
 
+    # Convert the collected tables and edges into the entities, relationships and metadata callers need.
     def build(self) -> tuple[list[Entity], list[Relationship], dict[str, FlinkMetadata]]:
         entities: list[Entity] = []
         has_field: list[Relationship] = []
@@ -87,6 +92,7 @@ class _Script:
 
 
 class FlinkSqlExtractor:
+    # Entry point that turns a Flink SQL script into ontology entities, lineage edges and metadata.
     def extract(self, sql_text: str) -> tuple[list[Entity], list[Relationship], dict[str, FlinkMetadata]]:
         """Return (entities, relationships, flink_metadata keyed by table entity id) for a script.
 
@@ -101,6 +107,7 @@ class FlinkSqlExtractor:
                 self._select(self._table(statement.this), statement.expression, script)
         return script.build()
 
+    # Parse one statement leniently so one unsupported statement never aborts the whole script.
     def _parse(self, text: str) -> tuple[exp.Expression | None, str]:
         """Parse one statement; (None, text) with a warning when it looked like DDL/DML but cannot be.
 
@@ -118,6 +125,7 @@ class FlinkSqlExtractor:
             return None, text
         return statement, text
 
+    # Capture a CREATE's table definition and the lineage of its AS SELECT.
     def _create(self, create: exp.Create, text: str, script: _Script) -> None:
         schema = create.this if isinstance(create.this, exp.Schema) else None
         name = self._table(schema.this if schema else create.this)
@@ -142,6 +150,7 @@ class FlinkSqlExtractor:
 
     # --- DDL -> columns and FlinkMetadata -------------------------------------------------
 
+    # Use the table COMMENT as the entity description.
     @staticmethod
     def _comment(properties: exp.Properties | None) -> str:
         for prop in properties.expressions if properties else []:
@@ -149,6 +158,7 @@ class FlinkSqlExtractor:
                 return prop.this.name
         return ""
 
+    # Collect column names, comments and the original type text for the has_field edges.
     def _columns(self, schema: exp.Schema | None, text: str) -> list[_Column]:
         columns = []
         for node in schema.expressions if schema else []:
@@ -163,6 +173,7 @@ class FlinkSqlExtractor:
             columns.append(_Column(node.name, data_type, comment))
         return columns
 
+    # Gather key, watermark, changelog mode and topic into the FlinkMetadata of a table.
     def _metadata(self, table_id: str, table: str, schema: exp.Schema | None,
                   properties: exp.Properties | None) -> FlinkMetadata:
         options = self._options(properties)
@@ -179,6 +190,7 @@ class FlinkSqlExtractor:
             topic_name=self._topic(table, options),
         )
 
+    # Flatten the WITH options so connector settings can be looked up by key.
     @staticmethod
     def _options(properties: exp.Properties | None) -> dict[str, str]:
         """The WITH ('key' = 'value', ...) options as a dict."""
@@ -188,6 +200,7 @@ class FlinkSqlExtractor:
                 options[prop.this.name] = prop.args["value"].name
         return options
 
+    # Find the key columns, whether declared at table level or inline on a column.
     @staticmethod
     def _primary_key(schema: exp.Schema | None) -> list[str]:
         """Table-level PRIMARY KEY (a, b) columns, else the column carrying an inline PRIMARY KEY."""
@@ -203,6 +216,7 @@ class FlinkSqlExtractor:
             and any(isinstance(c.args.get("kind"), exp.PrimaryKeyColumnConstraint) for c in col.args.get("constraints", []))
         ]
 
+    # Resolve how a table's changes are encoded, defaulting from the connector when unset.
     @staticmethod
     def _changelog_mode(table: str, options: dict[str, str]) -> str:
         mode = options.get("changelog.mode")
@@ -213,6 +227,7 @@ class FlinkSqlExtractor:
             return "append"
         return mode.lower()
 
+    # Resolve the Kafka topic behind a table so it can be linked to schema registry subjects.
     @staticmethod
     def _topic(table: str, options: dict[str, str]) -> str | None:
         """The 'topic' option; on Confluent Cloud (or with no connector) the topic is the table name."""
@@ -222,6 +237,7 @@ class FlinkSqlExtractor:
 
     # --- SELECT -> joins and lineage ------------------------------------------------------
 
+    # Record lineage and joins from the SELECT that feeds a sink table.
     def _select(self, sink: str | None, select: exp.Expression, script: _Script) -> None:
         """Add `references` (sink -> each upstream table) and `joins_to` edges for a sink's SELECT."""
         if sink is None or select is None:
@@ -247,6 +263,7 @@ class FlinkSqlExtractor:
                               "keys": [list(p) for p in join.key_pairs], "temporal": join.temporal},
                 ))
 
+    # Extract a plain table name from CREATE/INSERT targets, which sqlglot may wrap in a Schema.
     @staticmethod
     def _table(node: exp.Expression | None) -> str | None:
         """Table name (last part) of a CREATE/INSERT target, which may be wrapped in a column-list Schema."""
@@ -255,6 +272,7 @@ class FlinkSqlExtractor:
         return node.name if isinstance(node, exp.Table) and node.name else None
 
 
+# Keep the column type exactly as written, since sqlglot's rendering loses Flink precision and ROW types.
 def _column_type(text: str, pos: int) -> str | None:
     """The data type as written, scanning from just after a column name.
 

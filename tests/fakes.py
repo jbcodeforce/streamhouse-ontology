@@ -78,6 +78,6 @@ class FakeLLM:
         self.prompts.append(prompt)
         queue = self.responses.get(schema, [])
         item = queue.pop(0) if queue else schema()
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         return schema.model_validate(item) if isinstance(item, dict) else item

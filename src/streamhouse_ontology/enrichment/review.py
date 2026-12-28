@@ -1,4 +1,4 @@
-"""Interactive human review of enrichment suggestions: approve, reject, edit, or stop."""
+"""Interactive human review of enrichment suggestions: approve, reject, edit, approve all the rest, or stop."""
 import copy
 from collections.abc import Callable
 
@@ -7,9 +7,10 @@ from streamhouse_ontology.enrichment.metrics_agent import metric_problem
 from streamhouse_ontology.enrichment.models import Suggestion
 from streamhouse_ontology.ontology.models import Ontology
 
-ACTION_PROMPT = "Approve? [y]es / [n]o / [e]dit / [s]kip rest: "
+ACTION_PROMPT = "Approve? [y]es / [n]o / [e]dit / [a]ll rest / [s]kip rest: "
 
 
+# Render a suggestion in plain words so a human can decide whether to approve it.
 def describe_suggestion(s: Suggestion) -> tuple[str, list[str]]:
     """A one-line title and the detail lines (content, then the reasoning) that show a suggestion to a human."""
     d = s.detail
@@ -38,11 +39,12 @@ def describe_suggestion(s: Suggestion) -> tuple[str, list[str]]:
 class InteractiveReviewer:
     """Walks through suggestions one by one and returns the ones the human approved (edited or not).
 
-    Ctrl-D, Ctrl-C or `s` end the review and keep what was approved so far. Edits are checked against the
+    `a` approves this suggestion and every one after it, unedited. Ctrl-D, Ctrl-C or `s` end the review and keep what was approved so far. Edits are checked against the
     ontology (given, or loaded from `storage` when first needed); without either they are taken as typed.
     `input_fn` and `output` default to input() and print().
     """
 
+    # Set up the reviewer with injectable input and output so it can be tested without a terminal.
     def __init__(self, storage=None, ontology: Ontology | None = None,
                  input_fn: Callable[[str], str] | None = None, output: Callable[[str], None] = print):
         self.storage = storage
@@ -51,6 +53,7 @@ class InteractiveReviewer:
         self._ask = input_fn or (lambda prompt: input(prompt))  # looked up at call time, so input() can be patched
         self._out = output
 
+    # Let a human approve, edit or reject each suggestion so nothing is stored unreviewed.
     def review_suggestions(self, suggestions: dict[str, list[Suggestion]]) -> list[Suggestion]:
         items = [s for group in suggestions.values() for s in group]
         if not items:
@@ -66,10 +69,13 @@ class InteractiveReviewer:
                         approved.append(suggestion)
                     elif choice == "e":
                         approved.append(self._edit(suggestion))
+                    elif choice == "a":
+                        approved.extend(items[n - 1:])
+                        return approved
                     elif choice == "s":
                         return approved
                     elif choice != "n":
-                        self._out("Please answer y, n, e or s.")
+                        self._out("Please answer y, n, e, a or s.")
                         continue
                     break
         except (EOFError, KeyboardInterrupt):
@@ -78,6 +84,7 @@ class InteractiveReviewer:
 
     # --- display --------------------------------------------------------------------------
 
+    # Print one suggestion with its position and confidence for the reviewer.
     def _show(self, n: int, total: int, s: Suggestion) -> None:
         title, lines = describe_suggestion(s)
         self._out("")
@@ -87,6 +94,7 @@ class InteractiveReviewer:
 
     # --- editing --------------------------------------------------------------------------
 
+    # Look up the table an edit refers to, loading the ontology lazily, so edits can be validated.
     def _table(self, name: str) -> Table | None:
         """The table to check edits against, or None when there is no ontology to check with."""
         if self._index is None:
@@ -96,6 +104,7 @@ class InteractiveReviewer:
             self._index = OntologyIndex(ontology)
         return self._index.table(name)
 
+    # Let the reviewer correct a suggestion without changing the original, and flag it as edited.
     def _edit(self, original: Suggestion) -> Suggestion:
         """Prompt for each editable field (Enter keeps it); returns a copy, marked `edited` if anything changed."""
         s = copy.deepcopy(original)
@@ -117,6 +126,7 @@ class InteractiveReviewer:
             s.detail["edited"] = True
         return s
 
+    # Ask for one field value, re-asking until the answer is blank or valid.
     def _prompt(self, label: str, current: str, check: Callable[[str], str | None] | None = None) -> str:
         """Ask for one field until the answer is blank (keep) or passes `check` (which returns a problem or None)."""
         while True:
@@ -128,6 +138,7 @@ class InteractiveReviewer:
                 return answer
             self._out(f"  {problem}")
 
+    # Ask for a comma-separated list field, re-asking until the answer is blank or valid.
     def _prompt_list(self, label: str, current: list[str], check) -> list[str]:
         while True:
             answer = self._ask(f"{label} [{', '.join(current)}]: ").strip()
@@ -139,6 +150,7 @@ class InteractiveReviewer:
                 return items
             self._out(f"  {problem}")
 
+    # Report dimension names that are not columns of the table, so edits cannot introduce bad ones.
     @staticmethod
     def _unknown(table: Table | None, names: list[str], what: str) -> str | None:
         if table is None:
@@ -146,6 +158,7 @@ class InteractiveReviewer:
         missing = [n for n in names if table.column(n) is None]
         return f"unknown {what} {', '.join(repr(m) for m in missing)} in table '{table.name}'" if missing else None
 
+    # Ask for corrected join keys and check them against both tables' columns.
     def _prompt_keys(self, s: Suggestion) -> list[list[str]]:
         source, target = self._table(s.entity), self._table(s.detail["target"])
         current = ", ".join(f"{a}={b}" for a, b in s.detail["keys"])

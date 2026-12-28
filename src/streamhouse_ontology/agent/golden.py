@@ -20,6 +20,7 @@ class GoldenFileError(ValueError):
     """The golden queries file is missing or malformed."""
 
 
+# Load and validate golden SQL test cases from disk so the test runner can evaluate them.
 def load_golden_queries(path: Path | str) -> list[dict]:
     """Read and validate a golden queries file; queries without an id get `query_<n>`."""
     try:
@@ -40,6 +41,7 @@ def load_golden_queries(path: Path | str) -> list[dict]:
     return queries
 
 
+# Verify one golden query against ontology validation, referenced entities, and expected output columns.
 def check_golden_query(tools: AgentTools, query: dict, strict: bool = False) -> dict:
     """Run one golden query; returns {"id", "description", "passed", "errors", "warnings"}."""
     result = tools.validate_flink_sql(query["sql"])
@@ -58,11 +60,13 @@ def check_golden_query(tools: AgentTools, query: dict, strict: bool = False) -> 
             "passed": not errors and not (strict and warnings), "errors": errors, "warnings": warnings}
 
 
+# Evaluate all golden queries in sequence to report overall ontology and validation coverage.
 def run_golden_queries(tools: AgentTools, queries: list[dict], strict: bool = False) -> list[dict]:
     """check_golden_query for each query, in order."""
     return [check_golden_query(tools, q, strict) for q in queries]
 
 
+# Extract projected column names from the final query so golden checks can verify output schemas.
 def _output_columns(sql: str) -> list[str] | None:
     """Output column names of the last SELECT in the script (the SELECT of an INSERT/CREATE ... AS), or None."""
     for text in reversed(split_statements(sql)):
