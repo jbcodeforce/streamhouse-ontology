@@ -101,13 +101,15 @@ class SchemaRegistryExtractor:
 
     def _emit(self, record: SchemaRecord, record_id: str, path: str, entities: list, relationships: list) -> None:
         """Add a record, its fields and (recursively) the records nested in them."""
+        record_iri = f"{record.namespace}.{record.name}" if record.namespace else record.name
         entities.append(Entity(id=record_id, name=record.name, type="EntityType",
-                               description=record.description, source="schema_registry"))
+                               description=record.description, source="schema_registry", iri=record_iri))
         subject_id = record_id.split("#", 1)[0]
         for f in record.fields:
             field_id = f"{record_id}.{f.name}"
             entities.append(Entity(id=field_id, name=f.name, type="ValueType",
-                                   description=f.description, source="schema_registry"))
+                                   description=f.description, source="schema_registry",
+                                   iri=f"{record_iri}.{f.name}"))
             relationships.append(Relationship(
                 id=f"{record_id}->{f.name}", source_entity_id=record_id, target_entity_id=field_id, type="has_field",
                 metadata={"data_type": f.data_type, "flink_type": f.flink_type, "nullable": f.nullable,

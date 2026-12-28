@@ -9,6 +9,7 @@ import functools
 import logging
 from pathlib import Path
 
+import psycopg
 import typer
 
 from streamhouse_ontology.cli.common import (
@@ -28,6 +29,8 @@ from streamhouse_ontology.ontology.builder import OntologyBuilder
 from streamhouse_ontology.storage import db
 from streamhouse_ontology.storage.queries import StorageLayer
 
+log = logging.getLogger(__name__)
+
 app = typer.Typer(help="Build the ontology from dbt, Flink SQL and Schema Registry and store it.", add_completion=False)
 
 
@@ -40,6 +43,8 @@ def build(
         None, "--schema-subject", help="Schema Registry subject, e.g. orders-value; repeatable."),
     registry_url: str | None = typer.Option(None, "--registry-url", help="Default: $SCHEMA_REGISTRY_URL."),
     db_url: str | None = typer.Option(None, "--db-url", help="postgresql:// URL (default: $ONTOLOGY_DB_URL, then $DATABASE_URL)."),
+    db_name: str | None = typer.Option(
+        None, "--db-name", help="Database to build into, overriding the one in the URL. Created if it does not exist."),
     env_file: Path | None = typer.Option(
         None, "--env-file", exists=True, dir_okay=False, help="Load DATABASE_URL and SCHEMA_REGISTRY_* from this file."),
     replace: bool = typer.Option(
@@ -59,14 +64,19 @@ def build(
     build (fewer sources than before) only adds and updates unless --replace is given.
     """
     configure_logging(verbose)
+    log.info("build started: dbt=%s flink_sql=%s schema_subject=%s dry_run=%s no_embeddings=%s replace=%s",
+             dbt_path, flink_sql, schema_subject, dry_run, no_embeddings, replace)
     if not (dbt_path or flink_sql or schema_subject):
         fail("no sources given; pass --dbt-path, --flink-sql and/or --schema-subject")
     url = None if dry_run else resolve_db_url(db_url, env_file)
     embedder = None
-    if not (dry_run or no_embeddings):  # fail now, not after the extraction and the store
+    if dry_run or no_embeddings:
+        log.info("embedding skipped: %s", "--dry-run" if dry_run else "--no-embeddings")
+    else:  # fail now, not after the extraction and the store
         try:
             embedder = EmbeddingPipeline()
         except EmbeddingConfigError as exc:
+            log.error("embedding is not configured: %s", exc)
             fail(f"{exc}; or pass --no-embeddings")
 
     sources: dict[str, tuple] = {}
@@ -94,6 +104,8 @@ def build(
         dbt_metadata=dbt_metadata, confluent_cloud_defaults=confluent_cloud_defaults,
     )
 
+    log.info("merged ontology: %d entities, %d relationships, %d warnings",
+             len(ontology.entities), len(ontology.relationships), len(builder.warnings))
     say = functools.partial(typer.echo, err=as_json)  # keep stdout pure JSON when --json is given
     for name, found in sources.items():
         extra = f", {len(found[2])} tables with metadata" if name == "flink" else ""
@@ -115,6 +127,13 @@ def build(
         say("dry run: nothing written")
         return
 
+    if db_name:
+        url = db.with_database(url, db_name)
+    try:
+        if db.ensure_database(url):
+            say("created database " + (db_name or "from the URL"))
+    except psycopg.Error as exc:
+        log.warning("could not check or create the database: %s", str(exc).strip().splitlines()[0])
     conn = open_database(url)
     try:
         db.migrate(conn)
@@ -123,6 +142,8 @@ def build(
         say(f"stored in {conn.info.dbname} on {conn.info.host} ({'replaced' if replace else 'updated'})")
         if embedder:
             say(f"embedded: {embedder.embed_and_store(ontology.entities, store)} entities")
+        else:
+            log.info("no embeddings written (embedding was skipped)")
     finally:
         conn.close()
 

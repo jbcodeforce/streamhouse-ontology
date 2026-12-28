@@ -4,8 +4,10 @@ The endpoint comes from EMBEDDING_URL and EMBEDDING_MODEL (and EMBEDDING_API_KEY
 there is no local fallback, so a missing setting stops the command with a message naming it. The vectors are
 stored in pgvector.
 """
+import logging
 import os
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -18,6 +20,8 @@ from streamhouse_ontology.storage.queries import StorageLayer
 DEFAULT_EMBEDDING_DIM = 384  # default for bge-small-en-v1.5; override via EMBEDDING_DIM env var or config
 EMBEDDING_DIM = int(os.environ.get("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM)))
 BATCH_SIZE = 64
+
+log = logging.getLogger(__name__)
 
 Encoder = Callable[[list[str]], Sequence[Sequence[float]]]
 
@@ -63,15 +67,21 @@ class OpenAIEncoder:
     def __call__(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
-            vectors.extend(self._embed_batch(texts[start:start + self.batch_size]))
+            batch = texts[start:start + self.batch_size]
+            log.debug("embedding texts %d-%d of %d with %s at %s", start + 1, start + len(batch), len(texts),
+                      self.config.model, self.config.url)
+            vectors.extend(self._embed_batch(batch))
         return vectors
 
     def _embed_batch(self, batch: list[str]) -> list[list[float]]:
         try:
             response = self._client.embeddings.create(model=self.config.model, input=batch)
         except openai.APIConnectionError as exc:
+            log.error("cannot reach the embedding server at %s: %s", self.config.url, exc)
             raise EmbeddingError(f"cannot reach the embedding server at {self.config.url}: is it running?") from exc
         except openai.APIStatusError as exc:
+            log.error("embedding server at %s answered %s for model %s: %s", self.config.url, exc.status_code,
+                      self.config.model, exc.message)
             raise EmbeddingError(f"the embedding server at {self.config.url} answered {exc.status_code} for model "
                                  f"{self.config.model}: {exc.message}") from exc
         return [list(item.embedding) for item in sorted(response.data, key=lambda item: item.index)]
@@ -101,6 +111,7 @@ class EmbeddingPipeline:
         if encoder is None:
             config = config or embedding_config_from_env()
             encoder = OpenAIEncoder(config)
+            log.info("embedding with model %s at %s (dim %d)", config.model, config.url, config.dim)
         self.config = config
         self.dim = config.dim if config else int(os.environ.get("EMBEDDING_DIM", str(DEFAULT_EMBEDDING_DIM)))
         self.model_name = config.model if config else "custom encoder"
@@ -119,10 +130,14 @@ class EmbeddingPipeline:
         texts = {e.id: embedding_text(e) for e in entities}
         stored = storage.query_embedding_texts(list(texts))
         todo = [(entity_id, text) for entity_id, text in texts.items() if stored.get(entity_id) != text]
+        log.info("%d entities: %d already embedded with unchanged text, %d to embed",
+                 len(texts), len(texts) - len(todo), len(todo))
         if not todo:
             return 0
+        started = time.monotonic()
         vectors = self._encode([text for _, text in todo])
         storage.upsert_embeddings([(entity_id, vector, text) for (entity_id, text), vector in zip(todo, vectors)])
+        log.info("embedded and stored %d vectors in %.1fs", len(todo), time.monotonic() - started)
         return len(todo)
 
     def _encode(self, texts: list[str]) -> list[list[float]]:

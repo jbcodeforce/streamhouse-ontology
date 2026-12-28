@@ -496,3 +496,30 @@ def test_primary_key_from_a_model_level_constraint(tmp_path):
 def test_not_null_alone_is_not_a_primary_key(tmp_path):
     yml = "models:\n  - name: m\n    columns:\n      - name: a\n        constraints: [{type: not_null}]\n"
     assert _metadata(tmp_path, {"s.yml": yml})["dbt:m"].primary_key == []
+
+
+def test_dbt_entities_carry_an_iri(tmp_path):
+    yml = """
+models:
+  - name: orders
+    columns:
+      - name: order_id
+sources:
+  - name: raw
+    schema: landing
+    tables:
+      - name: customers
+        columns:
+          - name: cid
+"""
+    entities, _ = DbtExtractor(_dbt_project(tmp_path, {"schema.yml": yml})).extract()
+    iris = {e.id: e.iri for e in entities}
+    assert iris["dbt:orders"] == "dbt:test_project/orders"
+    assert iris["dbt:orders.order_id"] == "dbt:test_project/orders.order_id"
+    assert iris["dbt:source:raw.customers"] == "dbt:test_project/landing.customers"
+    assert iris["dbt:source:raw.customers.cid"] == "dbt:test_project/landing.customers.cid"
+
+
+def test_dbt_model_without_yaml_entry_carries_an_iri(tmp_path):
+    entities, _ = DbtExtractor(_dbt_project(tmp_path, {"m.sql": "select 1 as a"})).extract()
+    assert next(e for e in entities if e.id == "dbt:m").iri == "dbt:test_project/m"

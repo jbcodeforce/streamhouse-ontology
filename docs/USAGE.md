@@ -1,82 +1,75 @@
-# Using streamhouse-ontology: a walkthrough
+# Using streamhouse-ontology
 
-This guide takes you from nothing to an ontology an agent can query, using only files in this repository: a Flink SQL script that describes a small retail platform (`tests/golden_ontology.sql`). No Kafka cluster or Confluent account is needed. Two optional parts need something extra: a Schema Registry (credentials) and an LLM endpoint (the enrichment step).
-
-The output shown below was produced by running these exact commands against this repository, with two edits: the database name is shown as `postgres`, and long outputs are trimmed.
+This guide shows hwo to createan ontology from an existing Confluent dbt project so an agent can build query.
 
 ## What you need
 
 - [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer
-- A PostgreSQL with the pgvector extension
+- A PostgreSQL with the pgvector extension, started with docker-compose or Apple's container cli.
 - A LLM local server, like oMLX with the bge-small-en-v1.5-8bit model for embedding in 384 dimensions.
 
 ## Set up
 
-* Define Variables and start Postgres Server
+* Define Variables 
+```bash
+cp .env.example .env
+```
+
+* start Postgres Server on Mac
 ```bash
 uv sync --extra dev
 ./scripts/start_postgresql.sh          # PostgreSQL + pgvector on localhost:5433, idempotent
-export DATABASE_URL=postgresql://ontology:ontology@localhost:5433/postgres
-export EMBEDDING_URL=http://localhost:7999/v1 EMBEDDING_MODEL=bge-small-en-v1.5-8bit EMBEDDING_API_KEY=local-key EMBEDDING_DIM=384
+container ls
 ```
 
-* Validate the tests
+Data is kept in a named volume (`streamhouse-ontology-pg-data`), so it survives restarts and container removal. To wipe it and start from an empty database, then rebuild with `streamhouse-build` (it creates the database named by `--db-name` or the URL if it is missing):
+
+```bash
+./scripts/start_postgresql.sh --reset
+```
+
+With docker-compose the volume is `pgdata`; reset with `docker compose down -v`.
+
+* Starts on other platforms
 ```sh
-uv run pytest  # optional: the suite, storage tests included
+uv sync --extra dev
+docker compose up -d
 ```
 
-## Verify what each source knows
+* Clone a repository with Confluent dbt models or Flink SQL queries. For example, to be able to run this guide do:
+```sh
+cd ..
+git clone https://github.com/jbcodeforce/streamhouse_c360_demo.git
+export YOUR_PROJECT=../streamhouse_c360_demo
+```
+
+## Build the ontology
 
 `streamhouse-build --dry-run` runs the extractors for the sources you give it, merges them and prints what it found, without touching the database.
 
 `--json` prints the merged ontology (entities, relationships and `flink_metadata`) on stdout, with the summary on stderr, and `-o FILE` writes the same JSON to a file. `-v` shows debug logging. Warnings, such as a missing description or a statement that cannot be parsed, go to stderr and never stop the run. Give only one source to look at just that extractor.
 
-### From Flink SQL file
-
-The extractor understands `CREATE TABLE` (with the Confluent `DISTRIBUTED BY ... INTO n BUCKETS` clause), `CREATE TABLE/VIEW ... AS SELECT` and `INSERT INTO ... SELECT`. `flink_metadata` lists, per table, the topic, primary key, event-time column and changelog mode; a table without a watermark has no event time and is unsafe for temporal joins. `--flink-sql` can be given several times.
-
-* Can be a unique SQL file
-```bash
-uv run streamhouse-build --flink-sql tests/golden_ontology.sql --dry-run --json
-```
-
-* Can be a folder with multiple SQL files:
-```sh
-uv run streamhouse-build --flink-sql path/to/sql_directory --dry-run --json  
-```
-
-Example of output
-```
-flink: 48 entities, 54 relationships, 8 tables with metadata
-merged: 48 entities, 54 relationships, 8 with Flink metadata
-warnings: 0
-dry run: nothing written
-```
-
-Add `--json` to print the ontology itself (entities, relationships, and `flink_metadata` with the topic, primary key, event time and changelog mode of each table), or `-o file.json` to write it to a file. The Flink SQL gives tables, columns and types, primary keys, event time (from `WATERMARK FOR`), changelog mode, and the joins found in the `INSERT ... SELECT` pipelines. A table with no event time cannot take part in temporal joins.
-
 ### From dbt models
-
 
 Reads the `models:` and `sources:` of the YAML files under `model-paths`, and parses each model's `.sql` file (Jinja is rendered away; `ref()` and `source()` are resolved) for lineage and joins. The `flink_metadata` holds the topic, primary key, changelog mode (from `config(with=...)`) and watermark each model declares.
 
-
+* Dry run to assess everything work
 ```bash
 uv run streamhouse-build --dbt-path $YOUR_PROJECT/pipelines --dry-run --json
 ```
 
-### From Schema Registry
-
+* Create the ontology, persisted in the database
 ```bash
-export SCHEMA_REGISTRY_URL=https://psrc-xxxxx.region.provider.confluent.cloud
-export SCHEMA_REGISTRY_API_KEY=... SCHEMA_REGISTRY_API_SECRET=...      # or put them in a .env file
-uv run streamhouse-build --schema-subject orders-value --schema-subject customers-value --dry-run
+uv run streamhouse-build --dbt-path $YOUR_PROJECT/pipelines --db-name c360_ontology
 ```
 
+  A log file is created named: `streamhouse-ontology.log
 
-The URL can also be given with `--registry-url`. Credentials are read from the environment, from a `.env` file found from the working directory upward, or from a file passed with `--env-file`; they are never accepted as command-line arguments. Each subject's latest version is fetched. 
-
-Give one source to see only what its extractor finds; give several to see how they merge.
+* You can verify tables content via
+```sh
+export ONTOLOGY_DB_URL=postgresql://ontology:ontology@localhost:5433/c360_ontology
+./scripts/list_tables.sh
+```
 
 ### What comes out
 
@@ -104,11 +97,55 @@ JSON shape of `sql --json` (`dbt` and `schema` omit `flink_metadata`):
 
 ```json
 {
-  "entities": [{"id": "flink:orders", "name": "orders", "type": "EntityType", "description": "", "source": "flink", "iri": null}],
-  "relationships": [{"id": "...", "source_entity_id": "flink:orders", "target_entity_id": "flink:customers", "type": "joins_to", "metadata": {"keys": [["customer_id", "customer_id"]]}}],
-  "flink_metadata": {"flink:orders": {"entity_id": "flink:orders", "primary_key": ["order_id"], "event_time_column": "order_time", "watermark_strategy": "order_time - INTERVAL '5' SECOND", "changelog_mode": "append", "topic_name": "orders"}}
+  "entities": [{"id": "dbt:dim_account_tx_agg",
+      "name": "dim_account_tx_agg", "type": "EntityType", "description": "", "source": "dbt", "iri": null}],
+  "relationships": [{"id": "...", "source_entity_id": "dbt:dim_account_tx_agg", "target_entity_id":  "dbt:dim_account_tx_agg.account_id", "type": "has_field", "metadata": {}],
+  "primary_key": ["order_id"], "event_time_column": "order_time", "watermark_strategy": "order_time - INTERVAL '5' SECOND", "changelog_mode": "append", "topic_name": "orders"}
 }
 ```
+
+iri field is set according to the following rules:
+
+| Source| Table or record IRI  | Column or field |
+|:------|:---------------------|:---------------|
+| Schema Registry |Avro namespace or Protobuf package, plus the record name, e.g. com.example.Order (just the name if  there is no namespace) | `<record iri>.<field>` |
+|dbt model | `dbt:<project name>/<model>`|`<model iri>.<col>`|
+|dbt source table |`dbt:<project name>/<schema>` or `<source name>.<table>`|`<table iri>.<col>`|
+|Flink  |`flink:<table>`, or `flink:<catalog>.<db>.<table>` when the CREATE names them |`<table iri>.<col>`|
+
+dbt takes the project name from the name in dbt_project.yml, and falls back to the directory name.
+
+--- 
+
+### From Flink SQL file
+
+The extractor understands `CREATE TABLE` (with the Confluent `DISTRIBUTED BY ... INTO n BUCKETS` clause), `CREATE TABLE/VIEW ... AS SELECT` and `INSERT INTO ... SELECT`. `flink_metadata` lists, per table, the topic, primary key, event-time column and changelog mode; a table without a watermark has no event time and is unsafe for temporal joins. `--flink-sql` can be given several times.
+
+* Can be a unique SQL file
+```bash
+uv run streamhouse-build --flink-sql tests/golden_ontology.sql --dry-run --json
+```
+
+* Can be a folder with multiple SQL files:
+```sh
+uv run streamhouse-build --flink-sql path/to/sql_directory --dry-run --json  
+```
+
+
+### From Schema Registry
+
+```bash
+export SCHEMA_REGISTRY_URL=https://psrc-xxxxx.region.provider.confluent.cloud
+export SCHEMA_REGISTRY_API_KEY=... SCHEMA_REGISTRY_API_SECRET=...      # or put them in a .env file
+uv run streamhouse-build --schema-subject orders-value --schema-subject customers-value --dry-run
+```
+
+
+The URL can also be given with `--registry-url`. Credentials are read from the environment, from a `.env` file found from the working directory upward, or from a file passed with `--env-file`; they are never accepted as command-line arguments. Each subject's latest version is fetched. 
+
+Give one source to see only what its extractor finds; give several to see how they merge.
+
+
 
 ## Build the ontology
 
@@ -129,6 +166,7 @@ Useful options:
 | `--dbt-path DIR` | a dbt project |
 | `--flink-sql PATH` | a Flink SQL file or a directory of `*.sql`; repeatable |
 | `--schema-subject NAME` | a Schema Registry subject; repeatable; needs `--registry-url` or `SCHEMA_REGISTRY_URL` (credentials as for `extract schema`) |
+| `--db-name NAME` | build into this database instead of the one in the URL; created if missing |
 | `--db-url URL` | `postgresql://` URL, default `$DATABASE_URL`; `--env-file` reads these variables from a file |
 | `--replace` | also delete stored entities that are not part of this build; by default a build only adds and updates, so a partial build never erases earlier work |
 | `--no-embeddings` | skip the embedding step; without it the build needs `EMBEDDING_URL` and `EMBEDDING_MODEL` and stops before writing anything when they are missing |

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 from dataclasses import asdict
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import NoReturn
 
@@ -15,11 +16,31 @@ from streamhouse_ontology.ontology.models import Entity, FlinkMetadata, Relation
 from streamhouse_ontology.storage import db
 
 
-def configure_logging(verbose: bool) -> None:
-    """Send extractor warnings to stderr; -v adds info/debug detail (and Agno's own logging)."""
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.WARNING, format="%(levelname)s %(message)s", force=True
-    )
+DEFAULT_LOG_FILE = "streamhouse-ontology.log"
+
+
+def configure_logging(verbose: bool, log_file: Path | None = None) -> None:
+    """Send warnings to stderr (-v adds info/debug) and append everything from INFO up (DEBUG with -v) to a file.
+
+    The file is `log_file`, else $STREAMHOUSE_LOG_FILE, else ./streamhouse-ontology.log. If it cannot be opened,
+    the command goes on with stderr logging only."""
+    stderr = logging.StreamHandler()
+    stderr.setLevel(logging.DEBUG if verbose else logging.WARNING)
+    stderr.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    handlers: list[logging.Handler] = [stderr]
+
+    path = log_file or Path(os.environ.get("STREAMHOUSE_LOG_FILE", DEFAULT_LOG_FILE))
+    file_level = logging.DEBUG if verbose else logging.INFO
+    try:
+        to_file = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    except OSError as exc:
+        typer.echo(f"warning: cannot write log file {path}: {exc}", err=True)
+    else:
+        to_file.setLevel(file_level)
+        to_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        handlers.append(to_file)
+
+    logging.basicConfig(level=min(h.level for h in handlers), handlers=handlers, force=True)
     # Agno logs the failure of every parse attempt as multi-line pydantic dumps; our own warnings say it briefly.
     logging.getLogger("agno").setLevel(logging.DEBUG if verbose else logging.CRITICAL)
 

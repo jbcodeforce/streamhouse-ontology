@@ -215,3 +215,17 @@ def test_non_json_response_becomes_a_schema_registry_error(mocker):
 )
 def test_subject_topic_strips_the_topic_name_strategy_suffix(subject, topic):
     assert subject_topic(subject) == topic
+
+
+def test_iri_is_namespace_qualified_record_and_field(mocker):
+    entities, _ = extract(mocker)
+    by_id = {e.id: e for e in entities}
+    assert by_id["schema_registry:orders-value"].iri == "com.example.Order"
+    assert by_id["schema_registry:orders-value.order_id"].iri == "com.example.Order.order_id"
+
+
+def test_iri_without_namespace_is_the_record_name(mocker):
+    schema = {**ORDER_AVRO}
+    del schema["namespace"]
+    entities, _ = extract(mocker, avro_body(schema))
+    assert entities[0].iri == "Order"

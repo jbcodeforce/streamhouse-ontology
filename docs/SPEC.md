@@ -2,7 +2,7 @@
 
 [Apache Ossie](https://github.com/apache/ossie) (Incubating), formerly Open Semantic Interchange, is an open specification for both semantic layers and ontologies, expressing metrics, dimensions and relationships as well as broader business concepts and rules.
 
-The goal is to build ontology from Schema in Avro or Json, from dbt models in a git repository, or the results of `show create table` within a Flink catalog, so it will be more accurate to build Flink SQL using AI agents. 
+The goal of this repository is to build ontology from Schema in Avro, Json, Protobuf, from dbt models, for Flink SQLs or from the results of `show create table` within a Flink catalog. Using such ontology it will be more accurate to build Flink SQL using AI agents. 
 
 The ontology holds terms mapped to columns, reviewed SQL attributes, and table/schema relationships.
 

@@ -44,6 +44,7 @@ class _Table:
     description: str = ""
     columns: list[_Column] = field(default_factory=list)
     defined: bool = False  # a CREATE TABLE with a schema or options has been seen
+    qualifier: str = ""  # "catalog.database" as written in the CREATE, when given
 
 
 class _Script:
@@ -70,12 +71,14 @@ class _Script:
         has_field: list[Relationship] = []
         for key, table in self.tables.items():
             table_id = f"flink:{key}"
+            table_iri = f"flink:{table.qualifier}.{key}" if table.qualifier else table_id
             entities.append(Entity(id=table_id, name=table.name, type="EntityType",
-                                   description=table.description, source="flink"))
+                                   description=table.description, source="flink", iri=table_iri))
             for col in table.columns:
                 col_id = f"{table_id}.{col.name}"
                 entities.append(Entity(id=col_id, name=col.name, type="ValueType",
-                                       description=col.description, source="flink"))
+                                       description=col.description, source="flink",
+                                       iri=f"{table_iri}.{col.name}"))
                 has_field.append(Relationship(
                     id=f"{table_id}->{col.name}", source_entity_id=table_id, target_entity_id=col_id,
                     type="has_field",
@@ -122,6 +125,10 @@ class FlinkSqlExtractor:
             return
         table_id = script.table_id(name)
         table = script.table(name)
+        target = schema.this if schema else create.this
+        qualifier = ".".join(part for part in (target.catalog, target.db) if part)
+        if qualifier:
+            table.qualifier = qualifier
         properties = create.args.get("properties")
         if create.kind == "TABLE" and (schema is not None or properties):
             if table.defined:

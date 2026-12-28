@@ -41,6 +41,7 @@ class DbtExtractor(ExtractorBase):
     def __init__(self, dbt_project_path: str):
         self.root = Path(dbt_project_path)
         self._docs: dict[Path, object] = {}
+        self._iri_base = f"dbt:{self._project_name()}"
 
     def extract(self) -> tuple[list[Entity], list[Relationship]]:
         entities: list[Entity] = []
@@ -59,12 +60,15 @@ class DbtExtractor(ExtractorBase):
         for name, sql_file in sql_files.items():
             if f"dbt:{name}" not in seen:
                 log.warning("model %s (%s) has no YAML entry; adding it without description", name, sql_file)
-                entities.append(Entity(id=f"dbt:{name}", name=name, type="EntityType", description="", source="dbt"))
+                entities.append(Entity(id=f"dbt:{name}", name=name, type="EntityType", description="", source="dbt",
+                                       iri=f"{self._iri_base}/{name}"))
                 seen.add(f"dbt:{name}")
 
         resolver = _Resolver(entities)
         for name, sql_file in sql_files.items():
             relationships.extend(self._sql_relationships(name, sql_file, resolver))
+        log.info("dbt project %s: %d entities, %d relationships from %d SQL models (model paths %s)",
+                 self.root, len(entities), len(relationships), len(sql_files), model_paths)
         return entities, relationships
 
     def extract_metadata(self) -> dict[str, FlinkMetadata]:
@@ -136,6 +140,16 @@ class DbtExtractor(ExtractorBase):
 
     # --- project layout -------------------------------------------------------------------
 
+    def _project_name(self) -> str:
+        """`name` from dbt_project.yml, falling back to the directory name."""
+        project_file = self.root / "dbt_project.yml"
+        try:
+            project = yaml.safe_load(project_file.read_text()) or {}
+        except (OSError, yaml.YAMLError):
+            project = {}
+        name = project.get("name") if isinstance(project, dict) else None
+        return name if isinstance(name, str) and name else self.root.name
+
     def _model_paths(self) -> list[str]:
         """Model directories from dbt_project.yml (`model-paths`, default ["models"])."""
         project_file = self.root / "dbt_project.yml"
@@ -186,13 +200,15 @@ class DbtExtractor(ExtractorBase):
         for table in tables if isinstance(tables, list) else []:
             table_name = table.get("name") if isinstance(table, dict) else None
             if isinstance(table_name, str) and table_name:
+                schema = source.get("schema")
                 self._add_table(table, f"dbt:source:{source_name}.{table_name}",
-                                f"source table {source_name}", yml, entities, relationships, seen)
+                                f"source table {source_name}", yml, entities, relationships, seen,
+                                iri_path=f"{schema if isinstance(schema, str) and schema else source_name}.{table_name}")
             else:
                 log.warning("skipping table entry without a name in source %s (%s)", source_name, yml)
 
     def _add_table(self, node, node_id: str, label: str, yml: Path, entities, relationships,
-                   seen: set[str]) -> None:
+                   seen: set[str], iri_path: str | None = None) -> None:
         """Add one model or source table (an EntityType) and its columns (ValueTypes)."""
         name = node.get("name") if isinstance(node, dict) else None
         if not isinstance(name, str) or not name:
@@ -206,7 +222,9 @@ class DbtExtractor(ExtractorBase):
         description = self._description(node)
         if not description:
             log.warning("%s %s has no description", label, name)
-        entities.append(Entity(id=node_id, name=name, type="EntityType", description=description, source="dbt"))
+        table_iri = f"{self._iri_base}/{iri_path or name}"
+        entities.append(Entity(id=node_id, name=name, type="EntityType", description=description, source="dbt",
+                               iri=table_iri))
 
         columns = node.get("columns")
         for column in columns if isinstance(columns, list) else []:
@@ -219,7 +237,8 @@ class DbtExtractor(ExtractorBase):
             if not col_description:
                 log.warning("column %s.%s has no description", name, col_name)
             entities.append(
-                Entity(id=col_id, name=col_name, type="ValueType", description=col_description, source="dbt")
+                Entity(id=col_id, name=col_name, type="ValueType", description=col_description, source="dbt",
+                       iri=f"{table_iri}.{col_name}")
             )
             relationships.append(
                 Relationship(id=f"{node_id}->{col_name}", source_entity_id=node_id,

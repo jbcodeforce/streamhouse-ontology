@@ -357,3 +357,15 @@ def test_has_field_metadata_carries_the_flink_sql_type_under_data_type_and_flink
     metadata = {r.target_entity_id: r.metadata for r in rels(relationships, "has_field")}
     assert metadata["flink:t.a"] == {"data_type": "TIMESTAMP(3)", "flink_type": "TIMESTAMP(3)"}
     assert metadata["flink:t.b"]["flink_type"] == "ROW<x INT>"
+
+
+def test_entities_carry_an_iri():
+    entities, _, _ = extract("CREATE TABLE orders (order_id BIGINT, amount INT);")
+    assert entity(entities, "flink:orders").iri == "flink:orders"
+    assert entity(entities, "flink:orders.amount").iri == "flink:orders.amount"
+
+
+def test_iri_keeps_the_catalog_and_database_of_a_qualified_name():
+    entities, _, _ = extract("CREATE TABLE cat.db.orders (order_id BIGINT);")
+    assert entity(entities, "flink:orders").iri == "flink:cat.db.orders"
+    assert entity(entities, "flink:orders.order_id").iri == "flink:cat.db.orders.order_id"

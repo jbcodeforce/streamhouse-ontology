@@ -1,16 +1,19 @@
 # Developer Practices
 
-This section is for development activities.
+This section is for development activities. It is using only files in this repository: a Flink SQL script that describes a small retail platform (`tests/golden_ontology.sql`). No Kafka cluster or Confluent account is needed. 
+
+The output shown below was produced by running these exact commands against this repository, with two edits: the database name is shown as `postgres`, and long outputs are trimmed.
 
 ## Specs
 
-The [specification document is here.](./SPEC.md). The design is in [docs/2026-11-18-ontology-design.md](docs/2026-11-18-ontology-design.md), the implementation plan in [docs/2026-11-18-ontology-plan.md](docs/2026-11-18-ontology-plan.md), and the research log in [notes.md](notes.md).
+The [specification document is here.](./SPEC.md). The design is in [2026-11-18-ontology-design.md](../.agents/specs/2026-11-18-ontology-design.md), the implementation plan in [2026-11-18-ontology-plan.md](../.agents/plans/2026-11-18-ontology-plan.md), and the research log in [notes.md](notes.md).
 
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer. PostgreSQL is only needed for the storage tests.
 
 ```bash
+cp .env.example .env
 uv sync --extra dev
 uv run pytest        # storage tests are skipped if PostgreSQL is not running
 ```
@@ -24,17 +27,38 @@ uv run pytest        # storage tests are skipped if PostgreSQL is not running
 
 Override the port, name, image or credentials with the `PORT`, `NAME`, `IMAGE`, `PG_USER` and `PG_PASSWORD` environment variables. The tests use `TEST_DATABASE_ADMIN_URL` (default `postgresql://ontology:ontology@localhost:5433/postgres`) and create a throwaway database per test.
 
-* Docker:
+* For Docker, use docker compose:
 ```sh
 # Under project folder
 docker compose up -d
 ```
 
-## Run tests
+## Run Each Command
+
+### Build Ontology
+```sh
+uv run streamhouse-build --flink-sql tests/golden_ontology.sql --db-name testdb
+# extract, merge, store, embed
+```
+
+Example of output
+```
+flink: 48 entities, 54 relationships, 8 tables with metadata
+merged: 48 entities, 54 relationships, 8 with Flink metadata
+warnings: 0
+dry run: nothing written
+```
+
+Add `--json` to print the ontology itself (entities, relationships, and `flink_metadata` with the topic, primary key, event time and changelog mode of each table), or `-o file.json` to write it to a file. The Flink SQL gives tables, columns and types, primary keys, event time (from `WATERMARK FOR`), changelog mode, and the joins found in the `INSERT ... SELECT` pipelines. A table with no event time cannot take part in temporal joins.
+
+---
+
+### Validating with golden queries
+```sh
+uv run streamhouse-validate --golden-queries tests/golden_queries.json --strict
+```
 
 ```sh
-uv run streamhouse-build --flink-sql tests/golden_ontology.sql        # extract, merge, store, embed
-uv run streamhouse-validate --golden-queries tests/golden_queries.json --strict
 uv run streamhouse-enrich --only metrics --dry-run                    # needs LLM_URL and LLM_MODEL
 ```
 
@@ -102,3 +126,56 @@ What was measured, and what was not: 12/22/2026:
 ## Troubleshooting
 
 `uv run` prints nothing and exits with 137: the Python interpreter itself is being killed (seen with the uv-managed CPython 3.12.13 on macOS). Rebuild the environment on another version: `uv sync --extra dev --python 3.11`.
+
+
+
+## Enrichment (drafting)
+
+LLM agents propose what the extractors cannot know: joins between tables, business synonyms and better descriptions, and metrics. `EnrichmentOrchestrator` returns the suggestions for a human to review; `streamhouse-enrich` (below) runs it and does the review.
+
+The model is any OpenAI-compatible endpoint (Ollama, a local MLX server, a cloud API), called through an Agno agent. Configure it in the environment or in the `.env` file (`.env.example` lists every setting; a variable already set in the shell wins over the file):
+
+| Variable | Meaning |
+|---|---|
+| `LLM_URL` | base URL of the endpoint, for example `http://host:7999/v1` |
+| `LLM_MODEL` | model name as the endpoint knows it |
+| `LLM_API_KEY` | key, if the endpoint needs one (`OPENAI_API_KEY` is also read) |
+| `LLM_TIMEOUT` | seconds one call may take, default 300 |
+| `LLM_MAX_TOKENS` | cap on the length of one answer, default 8192; keeps a runaway generation from tying up a local server |
+| `LLM_DISABLE_THINKING` | `1` asks the server to skip the reasoning phase of reasoning models (sends `chat_template_kwargs: {enable_thinking: false}`, understood by oMLX and vLLM-style servers; do not set it for cloud APIs that reject unknown fields) |
+
+```python
+from streamhouse_ontology.enrichment.llm import config_from_env, make_llm
+from streamhouse_ontology.enrichment.orchestrator import EnrichmentOrchestrator
+
+orchestrator = EnrichmentOrchestrator(make_llm(config_from_env()), storage)   # storage: a StorageLayer
+drafts = orchestrator.draft_enrichments()          # {"joins": [...], "synonyms": [...], "metrics": [...]}
+orchestrator.warnings                              # what was dropped, and why
+```
+
+Small local models make mistakes, so every suggestion is checked against the ontology before it is kept: tables and columns must exist, a join must be new and must not close a cycle with the known joins, and a metric must be one aggregate expression over the table's own columns. Anything dropped is listed in `warnings`. Suggestions come back most confident first, each with its reasoning.
+
+The tests use a fake LLM. To try a real model: `RUN_LIVE_LLM=1 LLM_MODEL=<model> uv run pytest tests/test_enrichment_live.py -s`.
+
+## Reviewing enrichments
+
+`streamhouse-enrich` loads the stored ontology, asks the model for suggestions, and walks you through them. Approved suggestions are stored in the `enrichment_metadata` table, marked as human-approved.
+
+```bash
+uv run streamhouse-enrich --dry-run                       # print the suggestions, ask nothing, store nothing
+uv run streamhouse-enrich --only joins --min-confidence 0.6
+```
+
+For each suggestion you see what it says, why, and the model's confidence, then answer `y` (approve), `n` (reject), `e` (edit) or `s` (skip the rest). Ctrl-D or Ctrl-C also stops, and keeps what you approved so far. Editing asks for each field in turn (Enter keeps it) and checks your edit against the ontology: join keys and metric columns must exist and a metric must be one aggregate expression. Edited suggestions are stored with `edited: true`.
+
+| Option | Meaning |
+|---|---|
+| `--only CATEGORY` | `joins`, `synonyms` or `metrics`; repeatable. Each category costs LLM calls (joins one, the others one per table), so `--only joins` is a quick start |
+| `--min-confidence X` | drop suggestions the model is less sure about |
+| `--dry-run`, `--json` | print the suggestions (as JSON with `--json`) and stop |
+| `--llm-url`, `--model` | override `LLM_URL` and `LLM_MODEL` |
+| `--db-url`, `--env-file` | as for `streamhouse-build` |
+
+Suggestions you approved are not shown again on later runs (re-approving updates the stored row), while rejected ones come back. Approving only records the suggestion: it does not change the ontology's joins, descriptions or agent tools yet.
+
+

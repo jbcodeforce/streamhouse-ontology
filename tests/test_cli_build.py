@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 
 from streamhouse_ontology.cli.build import app
 from streamhouse_ontology.embedding.pipeline import EmbeddingPipeline
+from streamhouse_ontology.storage import db
 from streamhouse_ontology.storage.queries import StorageLayer
 from tests.fakes import FakeEncoder
 
@@ -307,3 +308,19 @@ def test_an_unknown_registry_subject_fails_cleanly(registry, mocker):
     result = runner.invoke(app, ["--schema-subject", "nope-value", "--registry-url", "http://sr", "--dry-run"])
     assert result.exit_code == 1 and "nope-value" in result.output and "not found" in result.output
     assert "Traceback" not in result.output
+
+
+def test_db_name_creates_the_database_and_builds_into_it(sample_sources, db_url):
+    name = "ontology_db_name_test"
+    admin = psycopg.connect(db_url, autocommit=True)
+    admin.execute(f"DROP DATABASE IF EXISTS {name}")
+    try:
+        result = build(sample_sources, db_url, "--no-embeddings", "--db-name", name)
+        assert result.exit_code == 0, result.output
+        assert f"created database {name}" in result.output
+        assert stored(db.with_database(db_url, name)).entities
+        again = build(sample_sources, db_url, "--no-embeddings", "--db-name", name)
+        assert again.exit_code == 0 and "created database" not in again.output
+    finally:
+        admin.execute(f"DROP DATABASE IF EXISTS {name}")
+        admin.close()
