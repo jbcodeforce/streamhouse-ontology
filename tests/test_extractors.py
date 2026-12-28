@@ -523,3 +523,30 @@ sources:
 def test_dbt_model_without_yaml_entry_carries_an_iri(tmp_path):
     entities, _ = DbtExtractor(_dbt_project(tmp_path, {"m.sql": "select 1 as a"})).extract()
     assert next(e for e in entities if e.id == "dbt:m").iri == "dbt:test_project/m"
+
+
+TYPED_YML = """
+models:
+- name: dim_tx
+  description: d
+  columns:
+  - name: transaction_id
+    data_type: varchar(2147483647)
+    description: key
+    constraints:
+      - type: not_null
+      - type: primary_key
+  - name: amount
+    data_type: DECIMAL(18,2)
+    description: amount
+  - name: note
+    description: no declared type
+"""
+
+
+def test_column_data_type_and_nullability_become_has_field_metadata(tmp_path):
+    _, relationships = DbtExtractor(_dbt_project(tmp_path, {"schema.yml": TYPED_YML})).extract()
+    meta = {r.target_entity_id.rsplit(".", 1)[1]: r.metadata for r in relationships if r.type == "has_field"}
+    assert meta["transaction_id"] == {"data_type": "varchar(2147483647)", "flink_type": "varchar(2147483647)", "nullable": False}
+    assert meta["amount"] == {"data_type": "DECIMAL(18,2)", "flink_type": "DECIMAL(18,2)", "nullable": True}
+    assert meta["note"] == {}

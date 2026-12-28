@@ -239,6 +239,7 @@ class DbtExtractor(ExtractorBase):
                                iri=table_iri))
 
         columns = node.get("columns")
+        key_columns = set(self._primary_key(node))
         for column in columns if isinstance(columns, list) else []:
             col_name = column.get("name") if isinstance(column, dict) else None
             if not isinstance(col_name, str) or not col_name:
@@ -254,8 +255,21 @@ class DbtExtractor(ExtractorBase):
             )
             relationships.append(
                 Relationship(id=f"{node_id}->{col_name}", source_entity_id=node_id,
-                             target_entity_id=col_id, type="has_field")
+                             target_entity_id=col_id, type="has_field",
+                             metadata=self._column_type(column, col_name in key_columns))
             )
+
+    # Read the declared column type and nullability; a column with no `data_type` gets no metadata.
+    @staticmethod
+    def _column_type(column: dict, is_key: bool) -> dict:
+        """`data_type` is the Flink type; a not_null or primary_key constraint makes the column non-nullable."""
+        data_type = column.get("data_type")
+        if not isinstance(data_type, str) or not data_type.strip():
+            return {}
+        declared = column.get("constraints")
+        not_null = is_key or any(isinstance(c, dict) and c.get("type") in ("not_null", "primary_key")
+                                 for c in (declared if isinstance(declared, list) else []))
+        return {"data_type": data_type.strip(), "flink_type": data_type.strip(), "nullable": not not_null}
 
     # Normalise optional YAML descriptions so entities can still be embedded by name when empty.
     @staticmethod
