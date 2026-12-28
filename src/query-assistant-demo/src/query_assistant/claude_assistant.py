@@ -23,7 +23,7 @@ from query_assistant.query_assistant import ARMS, BASE_INSTRUCTIONS, DDL_CONTEXT
 from streamhouse_ontology.enrichment.llm import LLMError
 
 SKILL_NAME = "flink-sql-with-ontology"
-SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / SKILL_NAME
+SKILL_DIR = Path(__file__).resolve().parents[4] / "skills" / SKILL_NAME  # skills/ at the repository root
 TOOLS_COMMAND = "streamhouse-tools"
 # Variables Claude needs to log in and reach the API; nothing else of the caller's environment is passed on.
 _PASSED_ENV = ("HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SHELL", "TERM", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",

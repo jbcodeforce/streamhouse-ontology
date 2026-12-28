@@ -25,7 +25,7 @@ build-backend = "hatchling.build"
 packages = ["src/query_assistant"]
 
 [tool.uv.sources]
-streamhouse-ontology = { path = "..", editable = true }
+streamhouse-ontology = { path = "../..", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

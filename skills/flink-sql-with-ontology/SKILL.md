@@ -8,7 +8,7 @@ description: Use when the user asks a business question in plain English that mu
 The ontology is a catalog of the tables on the cluster: columns with Flink types, keys, event time, lineage, joins,
 the medallion layer of each table and the name each table has on the cluster. Query it before writing SQL instead of
 guessing table and column names. Answers come from querying the real data, so a wrong table name or a raw table
-where a curated one exists gives a query that fails or returns the wrong number.
+where a curated one exists gives a query that fails or returns the wrong data.
 
 ## Tools
 

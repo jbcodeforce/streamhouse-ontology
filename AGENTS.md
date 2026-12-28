@@ -21,6 +21,7 @@ src/streamhouse_ontology/
   ontology/     dataclasses (Entity, Relationship, FlinkMetadata, Ontology)
   storage/      PostgreSQL schema and connection helpers
   cli/          streamhouse-build, -enrich, -validate, -export, -tools
+skills/         agent skills (SKILL.md) that drive streamhouse-tools; link them into an agent
 scripts/        start_postgresql.sh
 tests/          pytest suite (run from this directory)
 docs/           design, plan and USAGE.md walkthrough

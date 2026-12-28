@@ -951,7 +951,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.12" },
-    { name = "streamhouse-ontology", editable = "../" },
+    { name = "streamhouse-ontology", editable = "../../" },
     { name = "typer", specifier = ">=0.12" },
 ]
 provides-extras = ["dev"]
@@ -1026,7 +1026,7 @@ wheels = [
 [[package]]
 name = "streamhouse-ontology"
 version = "0.1.0"
-source = { editable = "../" }
+source = { editable = "../../" }
 dependencies = [
     { name = "agno" },
     { name = "apache-ossie" },
